@@ -7,6 +7,7 @@ import dev.tandemcraft.input.InputDevice;
 import dev.tandemcraft.mixin.accessor.GameRendererAccessor;
 import dev.tandemcraft.mixin.accessor.KeyMappingAccessor;
 import dev.tandemcraft.mixin.accessor.MouseHandlerAccessor;
+import dev.tandemcraft.mixin.accessor.PostChainAccessor;
 import dev.tandemcraft.render.SplitRenderOrchestrator;
 import dev.tandemcraft.render.backend.RendererRegistry;
 import dev.tandemcraft.session.ConnectionState;
@@ -15,7 +16,9 @@ import dev.tandemcraft.session.SplitLayoutMode;
 import dev.tandemcraft.session.SplitSessionManager;
 import dev.tandemcraft.session.ViewportRect;
 import dev.tandemcraft.ui.SplitScreenHubScreen;
+import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.PostChain;
 import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
@@ -86,6 +89,7 @@ public final class IntegrationTestRunner {
         TEST_06_MOUSE_ISOLATION_CLEANUP,
         TEST_07_FOV_AND_HAND_SETUP,
         TEST_07_FOV_AND_HAND_VERIFY,
+        TEST_07B_F5_AND_F1_ISOLATION,
         TEST_08_P2_MOVEMENT_START,
         TEST_08_P2_MOVEMENT_VERIFY,
         TEST_08_P1_MOVEMENT_START,
@@ -95,8 +99,10 @@ public final class IntegrationTestRunner {
         TEST_09_THREE_PLAYER_JOIN_WAIT,
         TEST_09_LAYOUT_CYCLE,
         TEST_09B_HUB_SCREEN_VERIFY,
-        TEST_10_HOT_LEAVE_START,
-        TEST_10_HOT_LEAVE_VERIFY,
+        TEST_10_SECONDARY_DISCONNECT_START,
+        TEST_10_SECONDARY_DISCONNECT_VERIFY,
+        TEST_11_HOT_LEAVE_START,
+        TEST_11_HOT_LEAVE_VERIFY,
         DISCONNECT_WORLD,
         WAIT_DISCONNECT_AND_EXIT,
         FINISHED
@@ -266,7 +272,7 @@ public final class IntegrationTestRunner {
             }
 
             case TEST_03_VIEWPORT_AND_GUI_SETUP -> {
-                mc.setScreen(new InventoryScreen(mc.player));
+                mc.setScreen(new PauseScreen(true));
                 try (ContextManager.Scope ignored = ContextManager.push(p2Slot, true)) {
                     mc.setScreen(new PauseScreen(true));
                 }
@@ -282,8 +288,17 @@ public final class IntegrationTestRunner {
                 int fullGuiW = mc.getWindow().getGuiScaledWidth();
                 int p1ScreenW = mc.screen != null ? mc.screen.width : -1;
                 int p2ScreenW = p2Slot.context().screen() != null ? p2Slot.context().screen().width : -1;
-                int lastGrW = SplitRenderOrchestrator.get().lastGameRendererWidth();
+                int postRenderVpW = SplitRenderOrchestrator.get().lastPostRenderViewportWidth();
                 int renderErrors = SplitRenderOrchestrator.get().renderErrorCount();
+
+                PostChain p1Blur = ((GameRendererAccessor) mc.gameRenderer).tandem$getBlurEffect();
+                PostChain p2Blur = ((GameRendererAccessor) p2Slot.context().gameRenderer()).tandem$getBlurEffect();
+                boolean p1BlurMatchesSlot = p1Blur != null
+                        && ((PostChainAccessor) p1Blur).tandem$getScreenTarget() == p1Slot.context().renderTarget()
+                        && ((PostChainAccessor) p1Blur).tandem$getScreenWidth() == p1Rect.width();
+                boolean p2BlurMatchesSlot = p2Blur != null
+                        && ((PostChainAccessor) p2Blur).tandem$getScreenTarget() == p2Slot.context().renderTarget()
+                        && ((PostChainAccessor) p2Blur).tandem$getScreenWidth() == p2Rect.width();
 
                 boolean viewportsHalf = p1Rect != null && p2Rect != null
                         && p1Rect.width() < fullWidth && p2Rect.width() < fullWidth
@@ -291,15 +306,18 @@ public final class IntegrationTestRunner {
                 boolean screensSizedToHalf = p1ScreenW > 0 && p1ScreenW < fullGuiW
                         && p2ScreenW > 0 && p2ScreenW < fullGuiW
                         && Math.abs(p1ScreenW - p2ScreenW) <= 2;
-                boolean grMatchesViewport = p2Rect != null && lastGrW == p2Rect.width();
+                boolean viewportMatchesPostBlur = p2Rect != null && postRenderVpW == p2Rect.width();
 
-                boolean ok = viewportsHalf && screensSizedToHalf && grMatchesViewport && renderErrors == 0;
+                boolean ok = viewportsHalf && screensSizedToHalf && viewportMatchesPostBlur
+                        && p1BlurMatchesSlot && p2BlurMatchesSlot && renderErrors == 0;
                 recordResult(
-                        "03_viewport_layout_and_screen_auto_resize",
+                        "03_viewport_layout_and_pause_blur_integrity",
                         ok,
-                        String.format("fullW=%d, p1Rect=%s, p2Rect=%s, fullGuiW=%d, p1ScreenW=%d, p2ScreenW=%d, lastGrW=%d, renderErrors=%d",
-                                fullWidth, p1Rect, p2Rect, fullGuiW, p1ScreenW, p2ScreenW, lastGrW, renderErrors)
+                        String.format("fullW=%d, p1Rect=%s, p2Rect=%s, p1ScreenW=%d, p2ScreenW=%d, postBlurVpW=%d, blurTargetsMatch=(%s,%s), renderErrors=%d",
+                                fullWidth, p1Rect, p2Rect, p1ScreenW, p2ScreenW, postRenderVpW, p1BlurMatchesSlot, p2BlurMatchesSlot, renderErrors)
                 );
+                // Switch P1 to InventoryScreen for Test 04 (Smart Pause) while P2 stays on PauseScreen
+                mc.setScreen(new InventoryScreen(mc.player));
                 transitionTo(Phase.TEST_04_SMART_PAUSE);
             }
 
@@ -516,28 +534,30 @@ public final class IntegrationTestRunner {
             }
             case TEST_06_MOUSE_ISOLATION_VERIFY -> {
                 if (phaseTicks < 4) return;
-                MouseHandlerAccessor mh = (MouseHandlerAccessor) mc.mouseHandler;
-                boolean p1StillGrabbed = mh.tandem$isMouseGrabbed();
-                double p1X = mh.tandem$getXpos();
-                double p1Y = mh.tandem$getYpos();
+                MouseHandlerAccessor p1Mh = (MouseHandlerAccessor) mc.mouseHandler;
+                boolean p1StillGrabbed = p1Mh.tandem$isMouseGrabbed();
+                double p1X = p1Mh.tandem$getXpos();
+                double p1Y = p1Mh.tandem$getYpos();
+                boolean distinctMouseHandlers = mc.mouseHandler != p2Slot.context().mouseHandler();
 
                 double p2X, p2Y;
                 boolean p2Grabbed;
                 try (ContextManager.Scope ignored = ContextManager.push(p2Slot, true)) {
-                    p2X = mh.tandem$getXpos();
-                    p2Y = mh.tandem$getYpos();
-                    p2Grabbed = mh.tandem$isMouseGrabbed();
+                    MouseHandlerAccessor p2Mh = (MouseHandlerAccessor) mc.mouseHandler;
+                    p2X = p2Mh.tandem$getXpos();
+                    p2Y = p2Mh.tandem$getYpos();
+                    p2Grabbed = p2Mh.tandem$isMouseGrabbed();
                 }
 
                 boolean p1Unchanged = p1StillGrabbed && Math.abs(p1X - 222.0) < 0.01 && Math.abs(p1Y - 188.0) < 0.01;
                 boolean p2Isolated = (Math.abs(p2X - 222.0) > 1.0 || Math.abs(p2Y - 188.0) > 1.0) && !p2Grabbed;
                 boolean p2HasInv = p2Slot.context().screen() instanceof InventoryScreen;
-                boolean ok = p1Unchanged && p2Isolated && p2HasInv;
+                boolean ok = distinctMouseHandlers && p1Unchanged && p2Isolated && p2HasInv;
                 recordResult(
                         "06_mouse_cursor_and_grab_isolation",
                         ok,
-                        String.format("p1=(grab=%s, %.1f, %.1f), p2=(grab=%s, %.1f, %.1f, inv=%s)",
-                                p1StillGrabbed, p1X, p1Y, p2Grabbed, p2X, p2Y, p2HasInv)
+                        String.format("distinctMH=%s, p1=(grab=%s, %.1f, %.1f), p2=(grab=%s, %.1f, %.1f, inv=%s)",
+                                distinctMouseHandlers, p1StillGrabbed, p1X, p1Y, p2Grabbed, p2X, p2Y, p2HasInv)
                 );
                 transitionTo(Phase.TEST_06_MOUSE_ISOLATION_CLOSE_PRESS);
             }
@@ -568,11 +588,13 @@ public final class IntegrationTestRunner {
                 }
             }
             case TEST_07_FOV_AND_HAND_VERIFY -> {
-                GameRendererAccessor gr = (GameRendererAccessor) mc.gameRenderer;
-                float p1Fov = gr.tandem$getFov();
-                float p2Fov = p2Slot.context().fov();
+                GameRendererAccessor p1Gr = (GameRendererAccessor) mc.gameRenderer;
+                GameRendererAccessor p2Gr = (GameRendererAccessor) p2Slot.context().gameRenderer();
+                float p1Fov = p1Gr.tandem$getFov();
+                float p2Fov = p2Gr.tandem$getFov();
                 boolean p2Swinging = p2Slot.context().player().swinging;
-                boolean distinctHandRenderers = gr.tandem$getItemInHandRenderer() != p2Slot.context().itemInHandRenderer();
+                boolean distinctGameRenderers = mc.gameRenderer != p2Slot.context().gameRenderer();
+                boolean distinctHandRenderers = p1Gr.tandem$getItemInHandRenderer() != p2Gr.tandem$getItemInHandRenderer();
 
                 boolean p2KeyAttackIsolated;
                 boolean p2KeyUpIsolated;
@@ -588,7 +610,8 @@ public final class IntegrationTestRunner {
                 ((KeyMappingAccessor) mc.options.keyAttack).tandem$setClickCount(0);
                 mc.options.keyUp.setDown(false);
 
-                boolean ok = p1Fov > 1.005f
+                boolean ok = distinctGameRenderers
+                        && p1Fov > 1.005f
                         && Math.abs(p2Fov - 1.0f) < 0.005f
                         && !p2Swinging
                         && distinctHandRenderers
@@ -597,10 +620,59 @@ public final class IntegrationTestRunner {
                 recordResult(
                         "07_fov_hand_and_key_state_isolation",
                         ok,
-                        String.format("p1Fov=%.4f, p2Fov=%.4f, p2Swinging=%s, distinctHand=%s, p2KeysIsolated=(%s,%s)",
-                                p1Fov, p2Fov, p2Swinging, distinctHandRenderers, p2KeyAttackIsolated, p2KeyUpIsolated)
+                        String.format("distinctGR=%s, p1Fov=%.4f, p2Fov=%.4f, p2Swinging=%s, distinctHand=%s, p2KeysIsolated=(%s,%s)",
+                                distinctGameRenderers, p1Fov, p2Fov, p2Swinging, distinctHandRenderers, p2KeyAttackIsolated, p2KeyUpIsolated)
                 );
-                transitionTo(Phase.TEST_08_P2_MOVEMENT_START);
+                transitionTo(Phase.TEST_07B_F5_AND_F1_ISOLATION);
+            }
+
+            // --- TEST 07b: F5 perspective, F1 HUD hide, and Smooth Camera isolation ---
+            case TEST_07B_F5_AND_F1_ISOLATION -> {
+                if (phaseTicks == 1) {
+                    // P1 hides HUD (F1) while staying FIRST_PERSON
+                    mc.options.hideGui = true;
+                    mc.options.setCameraType(CameraType.FIRST_PERSON);
+                    mc.options.smoothCamera = false;
+                    // P2 toggles perspective (F5 -> THIRD_PERSON_BACK) and smoothCamera via P2's context
+                    try (ContextManager.Scope ignored = ContextManager.push(p2Slot, true)) {
+                        mc.options.setCameraType(CameraType.THIRD_PERSON_BACK);
+                        mc.options.smoothCamera = true;
+                    }
+                } else if (phaseTicks >= 4) {
+                    CameraType p1Cam = mc.options.getCameraType();
+                    boolean p1HideGui = mc.options.hideGui;
+                    boolean p1Smooth = mc.options.smoothCamera;
+
+                    CameraType p2Cam;
+                    boolean p2HideGui;
+                    boolean p2Smooth;
+                    try (ContextManager.Scope ignored = ContextManager.push(p2Slot, true)) {
+                        p2Cam = mc.options.getCameraType();
+                        p2HideGui = mc.options.hideGui;
+                        p2Smooth = mc.options.smoothCamera;
+                    }
+
+                    // Restore defaults
+                    mc.options.hideGui = false;
+                    try (ContextManager.Scope ignored = ContextManager.push(p2Slot, true)) {
+                        mc.options.setCameraType(CameraType.FIRST_PERSON);
+                        mc.options.smoothCamera = false;
+                    }
+
+                    boolean ok = p1Cam == CameraType.FIRST_PERSON
+                            && p2Cam == CameraType.THIRD_PERSON_BACK
+                            && p1HideGui
+                            && !p2HideGui
+                            && !p1Smooth
+                            && p2Smooth;
+                    recordResult(
+                            "07b_f5_perspective_f1_hud_and_smooth_camera_isolation",
+                            ok,
+                            String.format("p1=(cam=%s, hideGui=%s, smooth=%s), p2=(cam=%s, hideGui=%s, smooth=%s)",
+                                    p1Cam, p1HideGui, p1Smooth, p2Cam, p2HideGui, p2Smooth)
+                    );
+                    transitionTo(Phase.TEST_08_P2_MOVEMENT_START);
+                }
             }
 
             // --- TEST 08: P2 virtual controller movement & look isolation ---
@@ -715,7 +787,7 @@ public final class IntegrationTestRunner {
                 Optional<PlayerSlot> added3 = SplitSessionManager.get().addSecondaryPlayer("Player3", virtP3);
                 if (added3.isEmpty()) {
                     recordResult("09_three_player_hot_join_and_layout_cycling", false, "Failed to add P3 slot");
-                    transitionTo(Phase.TEST_10_HOT_LEAVE_START);
+                    transitionTo(Phase.TEST_11_HOT_LEAVE_START);
                     return;
                 }
                 p3Slot = added3.get();
@@ -732,7 +804,7 @@ public final class IntegrationTestRunner {
                 } else if (phaseTicks > 200) {
                     recordResult("09_three_player_hot_join_and_layout_cycling", false,
                             "Timed out waiting for P3 to connect: state=" + p3Slot.connectionState());
-                    transitionTo(Phase.TEST_10_HOT_LEAVE_START);
+                    transitionTo(Phase.TEST_11_HOT_LEAVE_START);
                 }
             }
             case TEST_09_LAYOUT_CYCLE -> {
@@ -773,11 +845,40 @@ public final class IntegrationTestRunner {
                         isHubOpen && renderErrors == 0,
                         String.format("hubOpen=%s, renderErrors=%d", isHubOpen, renderErrors)
                 );
-                transitionTo(Phase.TEST_10_HOT_LEAVE_START);
+                transitionTo(Phase.TEST_10_SECONDARY_DISCONNECT_START);
             }
 
-            // --- TEST 10: Hot-leave & clean Sodium disposal ---
-            case TEST_10_HOT_LEAVE_START -> {
+            // --- TEST 10: Secondary player clicking Save & Quit / Disconnect leaves ONLY that player ---
+            case TEST_10_SECONDARY_DISCONNECT_START -> {
+                if (phaseTicks == 1 && p3Slot != null) {
+                    try (ContextManager.Scope ignored = ContextManager.push(p3Slot, true)) {
+                        mc.disconnect();
+                    }
+                    ControlifyBridge.unregisterVirtualController(VIRT_P3_UID);
+                    p3Slot = null;
+                } else if (phaseTicks >= 10) {
+                    transitionTo(Phase.TEST_10_SECONDARY_DISCONNECT_VERIFY);
+                }
+            }
+            case TEST_10_SECONDARY_DISCONNECT_VERIFY -> {
+                IntegratedServer server = mc.getSingleplayerServer();
+                int serverPlayers = server != null ? server.getPlayerList().getPlayerCount() : -1;
+                int slotCount = SplitSessionManager.get().playerCount();
+                boolean p1StillInWorld = mc.level != null && mc.player != null && mc.screen == null;
+                boolean p2StillConnected = p2Slot != null && p2Slot.connectionState() == ConnectionState.CONNECTED && p2Slot.isInWorld();
+                int renderErrors = SplitRenderOrchestrator.get().renderErrorCount();
+                boolean ok = p1StillInWorld && p2StillConnected && slotCount == 2 && serverPlayers == 2 && renderErrors == 0;
+                recordResult(
+                        "10_secondary_save_and_quit_keeps_primary_in_world",
+                        ok,
+                        String.format("p1InWorld=%s, p2Connected=%s, slotCount=%d, serverPlayers=%d, renderErrors=%d",
+                                p1StillInWorld, p2StillConnected, slotCount, serverPlayers, renderErrors)
+                );
+                transitionTo(Phase.TEST_11_HOT_LEAVE_START);
+            }
+
+            // --- TEST 11: Hot-leave & clean Sodium disposal ---
+            case TEST_11_HOT_LEAVE_START -> {
                 if (phaseTicks == 1) {
                     while (SplitSessionManager.get().playerCount() > 1) {
                         SplitSessionManager.get().removeSecondaryPlayer(SplitSessionManager.get().playerCount() - 1);
@@ -787,10 +888,10 @@ public final class IntegrationTestRunner {
                     p2Slot = null;
                     p3Slot = null;
                 } else if (phaseTicks >= 15) {
-                    transitionTo(Phase.TEST_10_HOT_LEAVE_VERIFY);
+                    transitionTo(Phase.TEST_11_HOT_LEAVE_VERIFY);
                 }
             }
-            case TEST_10_HOT_LEAVE_VERIFY -> {
+            case TEST_11_HOT_LEAVE_VERIFY -> {
                 IntegratedServer server = mc.getSingleplayerServer();
                 int serverPlayers = server != null ? server.getPlayerList().getPlayerCount() : -1;
                 boolean inactive = !SplitSessionManager.get().isSplitScreenActive();
@@ -798,7 +899,7 @@ public final class IntegrationTestRunner {
                 int renderErrors = SplitRenderOrchestrator.get().renderErrorCount();
                 boolean ok = inactive && slotCount == 1 && serverPlayers == 1 && renderErrors == 0 && mc.level != null && mc.player != null;
                 recordResult(
-                        "10_hot_leave_and_clean_sodium_disposal",
+                        "11_hot_leave_and_clean_sodium_disposal",
                         ok,
                         String.format("splitActive=%s, slotCount=%d, serverPlayers=%d, renderErrors=%d",
                                 !inactive, slotCount, serverPlayers, renderErrors)
