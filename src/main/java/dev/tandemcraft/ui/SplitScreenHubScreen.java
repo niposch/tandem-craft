@@ -19,16 +19,28 @@ import java.util.List;
 
 /**
  * Split-Screen Hub UX screen accessible from the Title Screen, Pause Menu, or hotkey (F8).
- * Supports adding/removing players both before entering a world and live mid-world (hot-join),
- * renaming offline profiles, assigning KB+M or Controlify controllers, switching layouts,
- * and toggling Smart Pause.
+ * Responsive to both full-screen and compact 2x2 split-screen quadrants, and automatically
+ * refreshes when controllers are hot-plugged or unplugged.
  */
 public final class SplitScreenHubScreen extends Screen {
     private final @Nullable Screen parent;
+    private int lastKnownControllerCount = -1;
 
     public SplitScreenHubScreen(@Nullable Screen parent) {
         super(Component.translatable("tandemcraft.title"));
         this.parent = parent;
+    }
+
+    private int computeCardWidth() {
+        return Math.max(220, Math.min(370, this.width - 12));
+    }
+
+    private int computeCardHeight() {
+        return this.height < 230 ? 28 : 36;
+    }
+
+    private int computeCardStartY() {
+        return this.height < 230 ? 52 : 66;
     }
 
     @Override
@@ -37,9 +49,14 @@ public final class SplitScreenHubScreen extends Screen {
 
         SplitSessionManager manager = SplitSessionManager.get();
         TandemConfig config = TandemConfig.get();
+        this.lastKnownControllerCount = ControlifyBridge.getConnectedControllers().size();
 
         int centerX = this.width / 2;
-        int topControlsY = 34;
+        int cardWidth = computeCardWidth();
+        int cardLeft = centerX - cardWidth / 2;
+        int topControlsY = this.height < 230 ? 28 : 34;
+        int gap = 4;
+        int topBtnW = (cardWidth - gap * 2) / 3;
 
         // Top toolbar: Layout cycle, Smart Pause toggle, + Add Player
         addRenderableWidget(Button.builder(
@@ -49,7 +66,7 @@ public final class SplitScreenHubScreen extends Screen {
                             manager.recomputeLayout();
                             rebuildWidgets();
                         })
-                .bounds(centerX - 185, topControlsY, 120, 20)
+                .bounds(cardLeft, topControlsY, topBtnW, 20)
                 .build());
 
         addRenderableWidget(Button.builder(
@@ -58,7 +75,7 @@ public final class SplitScreenHubScreen extends Screen {
                             config.setSmartPauseEnabled(!config.smartPauseEnabled());
                             rebuildWidgets();
                         })
-                .bounds(centerX - 60, topControlsY, 120, 20)
+                .bounds(cardLeft + topBtnW + gap, topControlsY, topBtnW, 20)
                 .build());
 
         Button addBtn = Button.builder(
@@ -67,24 +84,28 @@ public final class SplitScreenHubScreen extends Screen {
                             manager.addSecondaryPlayer(null, null);
                             rebuildWidgets();
                         })
-                .bounds(centerX + 65, topControlsY, 120, 20)
+                .bounds(cardLeft + (topBtnW + gap) * 2, topControlsY, cardWidth - (topBtnW + gap) * 2, 20)
                 .build();
         addBtn.active = manager.playerCount() < config.maxPlayers();
         addRenderableWidget(addBtn);
 
         // Player Slot Cards (Slot 1..4)
         List<PlayerSlot> slots = manager.slots();
-        int cardStartY = 66;
-        int cardHeight = 36;
-        int cardWidth = 370;
-        int cardLeft = centerX - cardWidth / 2;
+        int cardStartY = computeCardStartY();
+        int cardHeight = computeCardHeight();
+        int rowGap = this.height < 230 ? 3 : 6;
+
+        int nameW = Math.max(66, (int) (cardWidth * 0.27));
+        int removeW = Math.max(46, (int) (cardWidth * 0.16));
+        int deviceX = cardLeft + 26 + nameW + 4;
+        int deviceW = Math.max(80, cardWidth - (26 + nameW + 4) - removeW - 8);
 
         for (int i = 0; i < slots.size(); i++) {
             PlayerSlot slot = slots.get(i);
-            int rowY = cardStartY + i * (cardHeight + 6);
+            int rowY = cardStartY + i * (cardHeight + rowGap);
+            int widgetY = rowY + Math.max(4, (cardHeight - 20) / 2);
 
-            // Username EditBox (editable for secondary offline slots)
-            EditBox nameBox = new EditBox(this.font, cardLeft + 34, rowY + 8, 105, 18, Component.literal("Player " + slot.playerNumber()));
+            EditBox nameBox = new EditBox(this.font, cardLeft + 26, widgetY + 1, nameW, 18, Component.literal("Player " + slot.playerNumber()));
             nameBox.setMaxLength(16);
             nameBox.setValue(slot.displayName());
             nameBox.setEditable(!slot.isPrimary());
@@ -93,18 +114,16 @@ public final class SplitScreenHubScreen extends Screen {
             }
             addRenderableWidget(nameBox);
 
-            // Input Device Cycle Button
             Button deviceBtn = Button.builder(
                             Component.translatable("tandemcraft.button.input_device", slot.inputDevice().displayName()),
                             btn -> {
                                 cycleInputDevice(manager, slot);
                                 rebuildWidgets();
                             })
-                    .bounds(cardLeft + 145, rowY + 7, 155, 20)
+                    .bounds(deviceX, widgetY, deviceW, 20)
                     .build();
             addRenderableWidget(deviceBtn);
 
-            // Remove Button for secondary slots
             if (!slot.isPrimary()) {
                 int removeIdx = i;
                 addRenderableWidget(Button.builder(
@@ -113,17 +132,28 @@ public final class SplitScreenHubScreen extends Screen {
                                     manager.removeSecondaryPlayer(removeIdx);
                                     rebuildWidgets();
                                 })
-                        .bounds(cardLeft + 306, rowY + 7, 58, 20)
+                        .bounds(cardLeft + cardWidth - removeW - 4, widgetY, removeW, 20)
                         .build());
             }
         }
 
         // Done Button
+        int doneW = Math.min(200, cardWidth);
         addRenderableWidget(Button.builder(
                         Component.translatable("tandemcraft.button.done"),
                         btn -> onClose())
-                .bounds(centerX - 100, this.height - 28, 200, 20)
+                .bounds(centerX - doneW / 2, this.height - 24, doneW, 20)
                 .build());
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        int currentControllers = ControlifyBridge.getConnectedControllers().size();
+        if (currentControllers != this.lastKnownControllerCount) {
+            this.lastKnownControllerCount = currentControllers;
+            rebuildWidgets();
+        }
     }
 
     private void cycleInputDevice(SplitSessionManager manager, PlayerSlot slot) {
@@ -148,43 +178,36 @@ public final class SplitScreenHubScreen extends Screen {
         super.render(graphics, mouseX, mouseY, partialTick);
 
         int centerX = this.width / 2;
-        graphics.drawCenteredString(this.font, this.title, centerX, 10, 0xFFFFFFFF);
+        graphics.drawCenteredString(this.font, this.title, centerX, 6, 0xFFFFFFFF);
 
-        String rendererLabel = Component.translatable(
+        int ctrlCount = ControlifyBridge.getConnectedControllers().size();
+        String subtitle = Component.translatable(
                 "tandemcraft.renderer.active",
                 RendererRegistry.get().activeBackend().displayName()
-        ).getString();
-        graphics.drawCenteredString(this.font, rendererLabel, centerX, 22, 0xFF8FB3D9);
+        ).getString() + "  |  Controllers: " + ctrlCount;
+        graphics.drawCenteredString(this.font, subtitle, centerX, 17, 0xFF8FB3D9);
 
         List<PlayerSlot> slots = SplitSessionManager.get().slots();
-        int cardStartY = 66;
-        int cardHeight = 36;
-        int cardWidth = 370;
+        int cardWidth = computeCardWidth();
         int cardLeft = centerX - cardWidth / 2;
+        int cardStartY = computeCardStartY();
+        int cardHeight = computeCardHeight();
+        int rowGap = this.height < 230 ? 3 : 6;
 
         for (int i = 0; i < slots.size(); i++) {
             PlayerSlot slot = slots.get(i);
-            int rowY = cardStartY + i * (cardHeight + 6);
+            int rowY = cardStartY + i * (cardHeight + rowGap);
 
-            // Card backdrop
             graphics.fill(cardLeft, rowY, cardLeft + cardWidth, rowY + cardHeight, 0xAA161B24);
             graphics.renderOutline(cardLeft, rowY, cardWidth, cardHeight, slot.isPrimary() ? 0xFF3E6C9A : 0xFF2E3A4D);
 
-            // Slot number badge
-            graphics.drawString(this.font, "P" + slot.playerNumber(), cardLeft + 10, rowY + 13, 0xFFE6EDF7, true);
+            int textY = rowY + Math.max(6, (cardHeight - 8) / 2);
+            graphics.drawString(this.font, "P" + slot.playerNumber(), cardLeft + 6, textY, 0xFFE6EDF7, true);
 
-            // Status text under/right of card
-            Component status = Component.translatable(slot.connectionState().translationKey());
-            int statusColor = switch (slot.connectionState()) {
-                case PRIMARY, CONNECTED -> 0xFF6EE7B7;
-                case CONNECTING -> 0xFFFDE047;
-                case READY -> 0xFF93C5FD;
-                case DISCONNECTED -> 0xFFF87171;
-            };
             if (slot.isPrimary()) {
-                graphics.drawString(this.font, status, cardLeft + 308, rowY + 13, statusColor, false);
-            } else {
-                graphics.drawString(this.font, status, cardLeft + 34, rowY + 27, statusColor, false);
+                Component status = Component.translatable(slot.connectionState().translationKey());
+                int removeW = Math.max(46, (int) (cardWidth * 0.16));
+                graphics.drawString(this.font, status, cardLeft + cardWidth - removeW - 2, textY, 0xFF6EE7B7, false);
             }
         }
     }

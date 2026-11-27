@@ -40,6 +40,11 @@ public final class ControlifyBridge {
         Impl.setMultiplayerMode(enabled);
     }
 
+    public static void setPrimaryUsesKeyboardMouse(boolean kbOnly) {
+        if (!isAvailable()) return;
+        Impl.setPrimaryUsesKeyboardMouse(kbOnly);
+    }
+
     public static List<InputDevice.ControlifyController> getConnectedControllers() {
         if (!isAvailable()) return List.of();
         return Impl.getConnectedControllers();
@@ -126,9 +131,18 @@ public final class ControlifyBridge {
         return Impl.isVirtualMouseEnabled(sessionObj);
     }
 
+    public static boolean isPrimaryInKeyboardMouseMode() {
+        if (!isAvailable()) return true;
+        return Impl.isPrimaryInKeyboardMouseMode();
+    }
+
     private static final class Impl {
         static void setMultiplayerMode(boolean enabled) {
             ControlifyMultiplayerApi.get().setMultiplayerMode(enabled);
+        }
+
+        static void setPrimaryUsesKeyboardMouse(boolean kbOnly) {
+            ControlifyMultiplayerApi.get().setPrimaryUsesKeyboardMouse(kbOnly);
         }
 
         static List<InputDevice.ControlifyController> getConnectedControllers() {
@@ -224,6 +238,11 @@ public final class ControlifyBridge {
 
         static boolean isVirtualMouseEnabled(Object sessionObj) {
             return ((ControlifyPlayerSession) sessionObj).virtualMouseHandler().isVirtualMouseEnabled();
+        }
+
+        static boolean isPrimaryInKeyboardMouseMode() {
+            var api = dev.isxander.controlify.api.ControlifyApi.get();
+            return api.getCurrentController().isEmpty() && !api.currentInputMode().isController();
         }
     }
 }

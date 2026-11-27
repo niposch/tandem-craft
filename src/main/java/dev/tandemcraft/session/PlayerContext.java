@@ -11,6 +11,7 @@ import net.minecraft.client.InputType;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.MouseHandler;
 import net.minecraft.client.gui.Gui;
+import net.minecraft.client.gui.components.toasts.ToastComponent;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
@@ -50,6 +51,7 @@ public final class PlayerContext {
     private @Nullable LevelRenderer levelRenderer;
     private @Nullable ParticleEngine particleEngine;
     private @Nullable Gui gui;
+    private @Nullable ToastComponent toast;
     private @Nullable MouseHandler mouseHandler;
     private @Nullable Screen screen;
 
@@ -117,6 +119,9 @@ public final class PlayerContext {
         if (this.gui == null) {
             this.gui = new Gui(minecraft);
         }
+        if (this.toast == null) {
+            this.toast = new ToastComponent(minecraft);
+        }
     }
 
     public void disconnectNetwork(Component reason) {
@@ -164,6 +169,7 @@ public final class PlayerContext {
         crosshairPickEntity = null;
         particleEngine = null;
         gui = null;
+        toast = null;
         mouseHandler = null;
         screen = null;
         cameraType = CameraType.FIRST_PERSON;
@@ -210,6 +216,9 @@ public final class PlayerContext {
 
     public @Nullable Gui gui() { return gui; }
     public void setGui(@Nullable Gui gui) { this.gui = gui; }
+
+    public @Nullable ToastComponent toast() { return toast; }
+    public void setToast(@Nullable ToastComponent toast) { this.toast = toast; }
 
     public @Nullable MouseHandler mouseHandler() { return mouseHandler; }
     public void setMouseHandler(@Nullable MouseHandler mouseHandler) { this.mouseHandler = mouseHandler; }

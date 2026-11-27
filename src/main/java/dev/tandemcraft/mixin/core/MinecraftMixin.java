@@ -2,6 +2,7 @@ package dev.tandemcraft.mixin.core;
 
 import dev.tandemcraft.TandemCraft;
 import dev.tandemcraft.context.ContextManager;
+import dev.tandemcraft.context.ViewportOverride;
 import dev.tandemcraft.input.InputRouter;
 import dev.tandemcraft.mixin.accessor.ServerConnectionListenerAccessor;
 import dev.tandemcraft.network.SessionConnector;
@@ -54,6 +55,55 @@ public abstract class MinecraftMixin {
 
     @Shadow
     private volatile boolean pause;
+
+    @org.spongepowered.asm.mixin.Unique
+    private final java.util.Deque<ViewportOverride.Scope> tandem$setScreenViewportStack = new java.util.ArrayDeque<>();
+
+    /**
+     * Prevents {@link Minecraft#runTick} from setting {@code this.pause = true} and freezing
+     * {@code DeltaTracker} interpolation on every frame when Player 1 opens PauseScreen while
+     * other split-screen players are still actively playing (eliminates Smart Pause stutter).
+     */
+    @Redirect(
+            method = "runTick",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/server/IntegratedServer;isPublished()Z"
+            )
+    )
+    private boolean tandem$smartPausePreventsFrameFreeze(IntegratedServer server) {
+        return server.isPublished() || !SplitSessionManager.get().shouldPauseIntegratedServer(true);
+    }
+
+    /**
+     * Ensures Primary's screens initialize with Primary's split-screen viewport dimensions
+     * immediately upon {@code setScreen} (rather than full-window width for 1 frame).
+     */
+    @Inject(method = "setScreen", at = @At("HEAD"))
+    private void tandem$pushPrimaryViewportForSetScreen(@Nullable Screen screen, CallbackInfo ci) {
+        Minecraft self = (Minecraft) (Object) this;
+        if (screen != null
+                && !ContextManager.isInSecondaryContext()
+                && ViewportOverride.current() == null
+                && SplitSessionManager.get().isSplitScreenActive()) {
+            PlayerSlot primary = SplitSessionManager.get().primarySlot();
+            if (primary.viewportRect() != null && self.getWindow() != null) {
+                double baseScale = self.getWindow().getGuiScale();
+                tandem$setScreenViewportStack.push(
+                        ViewportOverride.push(new ViewportOverride(primary.viewportRect(), baseScale, primary.guiScaleOverride()))
+                );
+                return;
+            }
+        }
+        tandem$setScreenViewportStack.push(() -> {});
+    }
+
+    @Inject(method = "setScreen", at = @At("RETURN"))
+    private void tandem$popPrimaryViewportForSetScreen(@Nullable Screen screen, CallbackInfo ci) {
+        if (!tandem$setScreenViewportStack.isEmpty()) {
+            tandem$setScreenViewportStack.pop().close();
+        }
+    }
 
     /**
      * Runs vanilla's real {@link Minecraft#tick()} for Primary and then for every connected

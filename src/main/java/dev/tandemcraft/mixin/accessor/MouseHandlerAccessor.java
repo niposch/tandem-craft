@@ -3,9 +3,12 @@ package dev.tandemcraft.mixin.accessor;
 import net.minecraft.client.MouseHandler;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
+import org.spongepowered.asm.mixin.gen.Invoker;
 
 @Mixin(MouseHandler.class)
 public interface MouseHandlerAccessor {
+    @Invoker("onPress")
+    void tandem$invokeOnPress(long windowPointer, int button, int action, int modifiers);
     @Accessor("xpos")
     double tandem$getXpos();
 

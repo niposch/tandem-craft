@@ -552,12 +552,14 @@ public final class IntegrationTestRunner {
                 boolean p1Unchanged = p1StillGrabbed && Math.abs(p1X - 222.0) < 0.01 && Math.abs(p1Y - 188.0) < 0.01;
                 boolean p2Isolated = (Math.abs(p2X - 222.0) > 1.0 || Math.abs(p2Y - 188.0) > 1.0) && !p2Grabbed;
                 boolean p2HasInv = p2Slot.context().screen() instanceof InventoryScreen;
-                boolean ok = distinctMouseHandlers && p1Unchanged && p2Isolated && p2HasInv;
+                boolean distinctToasts = mc.getToasts() != p2Slot.context().toast();
+                boolean primaryKbOnly = ControlifyBridge.isPrimaryInKeyboardMouseMode();
+                boolean ok = distinctMouseHandlers && distinctToasts && primaryKbOnly && p1Unchanged && p2Isolated && p2HasInv;
                 recordResult(
-                        "06_mouse_cursor_and_grab_isolation",
+                        "06_mouse_toast_and_kbm_primary_isolation",
                         ok,
-                        String.format("distinctMH=%s, p1=(grab=%s, %.1f, %.1f), p2=(grab=%s, %.1f, %.1f, inv=%s)",
-                                distinctMouseHandlers, p1StillGrabbed, p1X, p1Y, p2Grabbed, p2X, p2Y, p2HasInv)
+                        String.format("distinctMH=%s, distinctToasts=%s, primaryKbOnly=%s, p1=(grab=%s, %.1f, %.1f), p2=(grab=%s, %.1f, %.1f, inv=%s)",
+                                distinctMouseHandlers, distinctToasts, primaryKbOnly, p1StillGrabbed, p1X, p1Y, p2Grabbed, p2X, p2Y, p2HasInv)
                 );
                 transitionTo(Phase.TEST_06_MOUSE_ISOLATION_CLOSE_PRESS);
             }
@@ -829,21 +831,52 @@ public final class IntegrationTestRunner {
                                 String.format("serverPlayers=%d, allValidRects=%s, renderErrors=%d",
                                         serverPlayers, allValidRects, renderErrors)
                         );
-                        mc.setScreen(new SplitScreenHubScreen(null));
+                        // Open PauseScreen on P1 in 3-player GRID_2X2 so Test 09b verifies BOTH
+                        // Smart Pause (mc.isPaused() == false!) AND clicking the Split-Screen button with P1's OS mouse!
+                        mc.setScreen(new PauseScreen(true));
                         transitionTo(Phase.TEST_09B_HUB_SCREEN_VERIFY);
                     }
                 }
             }
 
             case TEST_09B_HUB_SCREEN_VERIFY -> {
-                if (phaseTicks < 4) return;
+                if (phaseTicks == 2 && mc.screen instanceof PauseScreen pauseScreen) {
+                    // Find the Split-Screen button on P1's PauseScreen and click its exact screen pixel via MouseHandler.onPress!
+                    net.minecraft.client.gui.components.Button splitBtn = null;
+                    for (var child : pauseScreen.children()) {
+                        if (child instanceof net.minecraft.client.gui.components.Button btn
+                                && btn.getMessage().getString().contains("Split-Screen")) {
+                            splitBtn = btn;
+                            break;
+                        }
+                    }
+                    if (splitBtn != null) {
+                        PlayerSlot p1Slot = SplitSessionManager.get().primarySlot();
+                        ViewportRect r = p1Slot.viewportRect();
+                        double guiScale = dev.tandemcraft.context.ViewportOverride.computeEffectiveGuiScale(
+                                r.width(), r.height(), mc.getWindow().getGuiScale(), p1Slot.guiScaleOverride());
+                        double clickX = (splitBtn.getX() + splitBtn.getWidth() / 2.0) * guiScale;
+                        double clickY = (splitBtn.getY() + splitBtn.getHeight() / 2.0) * guiScale;
+                        MouseHandlerAccessor mh = (MouseHandlerAccessor) mc.mouseHandler;
+                        mh.tandem$setMouseGrabbed(false);
+                        mh.tandem$setXpos(clickX);
+                        mh.tandem$setYpos(clickY);
+                        long win = mc.getWindow().getWindow();
+                        mh.tandem$invokeOnPress(win, 0, 1, 0);
+                        mh.tandem$invokeOnPress(win, 0, 0, 0);
+                    }
+                    return;
+                }
+                if (phaseTicks < 5) return;
                 boolean isHubOpen = mc.screen instanceof SplitScreenHubScreen;
+                boolean notPausedDuringP1Menu = !mc.isPaused();
                 int renderErrors = SplitRenderOrchestrator.get().renderErrorCount();
                 mc.setScreen(null);
                 recordResult(
-                        "09b_split_screen_hub_screen_renders_cleanly",
-                        isHubOpen && renderErrors == 0,
-                        String.format("hubOpen=%s, renderErrors=%d", isHubOpen, renderErrors)
+                        "09b_3p_p1_esc_mouse_click_opens_hub_without_pausing",
+                        isHubOpen && notPausedDuringP1Menu && renderErrors == 0,
+                        String.format("hubOpenedByMouseClick=%s, mcNotPaused=%s, renderErrors=%d",
+                                isHubOpen, notPausedDuringP1Menu, renderErrors)
                 );
                 transitionTo(Phase.TEST_10_SECONDARY_DISCONNECT_START);
             }

@@ -123,7 +123,7 @@ public final class SplitSessionManager {
         PlayerSlot slot = new PlayerSlot(newIndex, account, device, ConnectionState.READY);
         slots.add(slot);
         bindInputDevice(slot, device);
-        ControlifyBridge.setMultiplayerMode(true);
+        syncControlifyMultiplayerState();
 
         recomputeLayout();
 
@@ -147,9 +147,7 @@ public final class SplitSessionManager {
         removed.context().dispose(removed);
         SplitScreenToast.showPlayerLeft(removed);
 
-        if (slots.size() <= 1) {
-            ControlifyBridge.setMultiplayerMode(false);
-        }
+        syncControlifyMultiplayerState();
         recomputeLayout();
         LOGGER.info("Removed split-screen player {} ({})", removed.playerNumber(), removed.displayName());
         return true;
@@ -197,6 +195,7 @@ public final class SplitSessionManager {
             }
             slot.setInputDevice(device);
             slot.context().setControlifySession(null);
+            syncControlifyMultiplayerState();
             return;
         }
 
@@ -215,11 +214,28 @@ public final class SplitSessionManager {
             boolean allowKbFallback = slot.isPrimary();
             Object session = ControlifyBridge.createSession(slot.slotId(), controller.controllerUid(), allowKbFallback);
             slot.context().setControlifySession(session);
+            syncControlifyMultiplayerState();
             return;
         }
 
         slot.setInputDevice(InputDevice.Unassigned.INSTANCE);
         slot.context().setControlifySession(null);
+        syncControlifyMultiplayerState();
+    }
+
+    /**
+     * Synchronizes Controlify's multiplayer isolation with whether split-screen is actively in-world.
+     * On the Title Screen / main menus (not in-world), keeps multiplayer mode off so any controller
+     * can still freely navigate menus even after being pre-assigned to Player 2.
+     * In-world with 2+ players, isolates secondary controllers and locks Primary to KEYBOARD_MOUSE
+     * when Player 1 owns Keyboard+Mouse so Controlify never adds controller glyphs to Player 1.
+     */
+    public void syncControlifyMultiplayerState() {
+        ensurePrimarySlot();
+        boolean activeInWorld = isSplitScreenActive();
+        boolean primaryKbOnly = activeInWorld && primarySlot().inputDevice().isKeyboardMouse();
+        ControlifyBridge.setPrimaryUsesKeyboardMouse(primaryKbOnly);
+        ControlifyBridge.setMultiplayerMode(activeInWorld);
     }
 
     public @Nullable PlayerSlot keyboardMouseOwner() {
@@ -236,6 +252,7 @@ public final class SplitSessionManager {
         ensurePrimarySlot();
         this.activeTarget = target;
         recomputeLayout();
+        syncControlifyMultiplayerState();
 
         for (PlayerSlot secondary : secondarySlots()) {
             if (secondary.connectionState() == ConnectionState.READY || secondary.connectionState() == ConnectionState.DISCONNECTED) {
@@ -250,6 +267,7 @@ public final class SplitSessionManager {
             secondary.context().dispose(secondary);
             secondary.setConnectionState(ConnectionState.READY);
         }
+        syncControlifyMultiplayerState();
         recomputeLayout();
     }
 

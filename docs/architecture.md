@@ -36,8 +36,8 @@ flowchart TD
   - `ClientPacketListener` / `Connection` (plus pending handshake/login `Connection` while connecting)
   - `GameRenderer gameRenderer` (dedicated whole engine per secondary slot—isolated `Camera`, `ItemInHandRenderer`, `LightTexture`, `OverlayTexture`, FOV, zoom, nausea, totem activation, and `PostChain` blur/spectator effects, sharing Primary's compiled shaders for 0ms hot-join)
   - `LevelRenderer levelRenderer` (which in Sodium 0.8 automatically owns an isolated `SodiumWorldRenderer` + `RenderSectionManager`)
-  - `Gui gui` (per-player HUD, chat, bossbar, subtitles, actionbar, F3 debug overlay)
-  - `MouseHandler mouseHandler` (dedicated whole engine per secondary slot—initialized offscreen at `(-1000, -1000)`, never touches OS GLFW cursor APIs, ignores window focus for virtual mouse input)
+  - `Gui gui` (per-player HUD, chat, bossbar, subtitles, actionbar, F3 debug overlay) and `ToastComponent toast` (per-player advancements, recipe unlocks, and virtual mouse notifications so secondary toasts render inside their own viewport)
+  - `MouseHandler mouseHandler` (dedicated whole engine per secondary slot—initialized offscreen at `(-1000, -1000)`, never touches OS GLFW cursor APIs, ignores window focus for virtual mouse input; Primary's `MouseHandler` callbacks wrap in Primary's `ViewportOverride` while split-screen is active so OS mouse clicks/hovers align 1:1 in 2P, 3P, and 4P layouts)
   - `Screen screen` (independent inventory, crafting, chest, pause, and Split-Screen Hub screens, auto-resized to each slot's split GUI dimensions)
   - Per-player `Options` & `Minecraft` state: `cameraType` (`F5`), `hideGui` (`F1`), `smoothCamera`, `lastInputType`
   - `ParticleEngine particleEngine` (shared with Primary's reloaded sprite engine)
@@ -104,7 +104,9 @@ Designed around three clean extension points:
 - **Drop-In Quick Join Toast & Banner**:
   - When an unassigned controller is connected in-world, pressing `START` immediately adds a new player slot bound to that controller and connects them into the current singleplayer or offline server world, with a clean toast notification.
 - **Smart Pause**:
-  - In singleplayer with 2+ local players, one player opening `PauseScreen` or a container does **not** freeze the `IntegratedServer`—the world pauses only when *every* active local player is on a pause screen (configurable).
+  - In singleplayer with 2+ local players, one player opening `PauseScreen` or a container does **not** freeze the `IntegratedServer` or `DeltaTracker` interpolation (`MinecraftMixin` intercepts `IntegratedServer.isPublished()` inside `runTick()`)—the world pauses only when *every* active local player is on a pause screen (configurable).
+- **Controlify Primary KB+M & Menu Navigation**:
+  - Controlify's multiplayer isolation engages only while split-screen is active in-world (`SplitSessionManager.syncControlifyMultiplayerState`), keeping controllers usable on the Title Screen even after assigning them to secondary slots. In-world, when Player 1 uses `KeyboardMouse`, Controlify locks Primary to `KEYBOARD_MOUSE` mode (`setPrimaryUsesKeyboardMouse(true)`) so controller glyphs never appear on the non-controller player.
 
 ### 8. Non-Disruptive Automated Integration Testing (`dev.tandemcraft.testing`)
 - **`IntegrationTestMode` & `IntegrationTestRunner`**:

@@ -28,12 +28,13 @@ public abstract class PauseScreenMixin extends Screen {
                 ? Component.translatable("tandemcraft.button.splitscreen_active", count)
                 : Component.translatable("tandemcraft.button.splitscreen");
 
+        int btnY = Math.min(this.height / 4 + 144, this.height - 22);
         this.addRenderableWidget(Button.builder(label, btn -> {
                     if (this.minecraft != null) {
                         this.minecraft.setScreen(new SplitScreenHubScreen(this));
                     }
                 })
-                .bounds(this.width / 2 - 102, this.height / 4 + 144, 204, 20)
+                .bounds(this.width / 2 - 102, btnY, 204, 20)
                 .build());
     }
 

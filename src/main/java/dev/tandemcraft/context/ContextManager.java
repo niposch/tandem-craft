@@ -10,6 +10,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.MouseHandler;
 import net.minecraft.client.User;
 import net.minecraft.client.gui.Gui;
+import net.minecraft.client.gui.components.toasts.ToastComponent;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
@@ -128,6 +129,7 @@ public final class ContextManager {
                 mc.levelRenderer,
                 mc.particleEngine,
                 mc.gui,
+                mc.getToasts(),
                 mc.mouseHandler,
                 mc.screen,
                 mc.options != null ? mc.options.getCameraType() : CameraType.FIRST_PERSON,
@@ -156,6 +158,9 @@ public final class ContextManager {
         acc.tandem$setLevelRenderer(snap.levelRenderer());
         acc.tandem$setParticleEngine(snap.particleEngine());
         acc.tandem$setGui(snap.gui());
+        if (snap.toast() != null) {
+            acc.tandem$setToast(snap.toast());
+        }
         if (snap.mouseHandler() != null) {
             acc.tandem$setMouseHandler(snap.mouseHandler());
         }
@@ -194,6 +199,9 @@ public final class ContextManager {
         if (ctx.gui() != null) {
             acc.tandem$setGui(ctx.gui());
         }
+        if (ctx.toast() != null) {
+            acc.tandem$setToast(ctx.toast());
+        }
         if (ctx.mouseHandler() != null) {
             acc.tandem$setMouseHandler(ctx.mouseHandler());
         }
@@ -227,6 +235,9 @@ public final class ContextManager {
         }
         if (mc.gui != null) {
             ctx.setGui(mc.gui);
+        }
+        if (mc.getToasts() != null) {
+            ctx.setToast(mc.getToasts());
         }
         if (mc.mouseHandler != null) {
             ctx.setMouseHandler(mc.mouseHandler);
@@ -269,6 +280,7 @@ public final class ContextManager {
             @Nullable LevelRenderer levelRenderer,
             @Nullable ParticleEngine particleEngine,
             @Nullable Gui gui,
+            @Nullable ToastComponent toast,
             @Nullable MouseHandler mouseHandler,
             @Nullable Screen screen,
             CameraType cameraType,
