@@ -9,6 +9,7 @@ import com.seibel.distanthorizons.core.level.DhClientLevel;
 import com.seibel.distanthorizons.core.level.DhClientServerLevel;
 import com.seibel.distanthorizons.core.level.IDhClientLevel;
 import com.seibel.distanthorizons.core.pos.blockPos.DhBlockPos2D;
+import com.seibel.distanthorizons.core.render.CameraZoom;
 import com.seibel.distanthorizons.core.render.RenderBufferHandler;
 import com.seibel.distanthorizons.core.util.math.DhMat4f;
 import com.seibel.distanthorizons.core.util.math.DhVec3d;
@@ -22,6 +23,7 @@ import com.seibel.distanthorizons.core.wrapperInterfaces.render.renderPass.IDhMe
 import com.seibel.distanthorizons.core.wrapperInterfaces.render.renderPass.IDhSsaoRenderer;
 import com.seibel.distanthorizons.core.wrapperInterfaces.render.renderPass.IDhVanillaFadeRenderer;
 import com.seibel.distanthorizons.core.wrapperInterfaces.world.IClientLevelWrapper;
+import com.seibel.distanthorizons.core.wrapperInterfaces.world.ILevelWrapper;
 import dev.tandemcraft.context.ContextManager;
 import dev.tandemcraft.session.PlayerSlot;
 import dev.tandemcraft.session.SplitSessionManager;
@@ -30,6 +32,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL30;
@@ -38,8 +41,6 @@ import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -55,15 +56,18 @@ import java.util.concurrent.atomic.AtomicReference;
  * <ol>
  *     <li>Swap DH's OpenGL offscreen FBO/texture sets ({@code GlDhMetaRenderer}, {@code GlDhTaaRenderer},
  *         {@code GlDhTaaShader}, {@code GlDhSSAORenderer}, {@code GlDhFogRenderer},
- *         {@code GlDhFarFadeRenderer}, {@code GlVanillaFadeRenderer}) per secondary viewport so
- *         asymmetric viewports (e.g. 3P split) never reallocate GPU textures every frame and TAA
- *         never ghosts across players.</li>
- *     <li>Isolate {@link ClientApi}'s camera speed tracker per viewport so alternating cameras does
- *         not trigger false high-speed LOD throttling.</li>
- *     <li>Route {@link ClientLevelModule#clientTick()} cleanly per dimension on DH's background
- *         {@code ClientTickTimer} thread without racing render-thread context swaps, centering on
- *         same-dimension player centroids or spinning up a per-slot {@code ClientRenderState}
- *         (sharing {@code FullDataSourceProviderV2}) when a secondary player travels far away.</li>
+ *         {@code GlDhFarFadeRenderer}, {@code GlVanillaFadeRenderer}), {@link CameraZoom}, and
+ *         {@link ClientApi}'s camera speed tracker per secondary viewport so asymmetric viewports
+ *         never reallocate GPU textures every frame, TAA never ghosts across players, and zoom
+ *         cones never leak across viewports.</li>
+ *     <li>Publish immutable thread-safe {@link SlotWorldSnapshot}s strictly on the render thread
+ *         so DH's 100ms background {@code ClientTickTimer} thread never races render-thread
+ *         {@code Minecraft.getInstance().player/level} context swaps.</li>
+ *     <li>Maintain an independent {@link ClientLevelModule.ClientRenderState} ({@code LodQuadTree} +
+ *         {@code RenderBufferHandler}, sharing the level's {@code FullDataSourceProviderV2}) for
+ *         each active secondary slot while Primary owns {@code ClientLevelModule.ClientRenderStateRef}.
+ *         Every player's quadtree stays centered at their own exact position regardless of separation
+ *         or viewing direction, eliminating LOD quality flickering and midpoint detail degradation.</li>
  *     <li>Manage secondary {@link IClientLevelWrapper} registration and cleanup across dimension
  *         changes and hot-leave without tearing down Player 1's active DH world.</li>
  * </ol>
@@ -71,9 +75,14 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class DistantHorizonsBridge {
     private static final Logger LOGGER = LoggerFactory.getLogger("TandemCraft/DH");
 
-    private static final double FAR_SPLIT_ACTIVATE_RATIO = 0.60;
-    private static final double FAR_SPLIT_RELEASE_RATIO = 0.45;
+    /**
+     * Immutable per-slot world position snapshot published strictly on the render thread while
+     * that slot's {@link ContextManager} scope is active, and read lock-free on DH's background
+     * {@code ClientTickTimer} thread.
+     */
+    private record SlotWorldSnapshot(ResourceKey<Level> dimension, int blockX, int blockZ) {}
 
+    private static final Map<Integer, SlotWorldSnapshot> SLOT_SNAPSHOTS = new ConcurrentHashMap<>();
     private static final Map<Integer, SlotDhState> SECONDARY_STATES = new ConcurrentHashMap<>();
     private static final SlotDhState PRIMARY_STASH = new SlotDhState();
 
@@ -85,12 +94,13 @@ public final class DistantHorizonsBridge {
 
     private static final AtomicInteger ISOLATED_RENDER_PASSES = new AtomicInteger();
     private static final AtomicInteger CROSS_DIM_LEVELS_LOADED = new AtomicInteger();
-    private static final AtomicInteger FAR_QUADTREES_CREATED = new AtomicInteger();
+    private static final AtomicInteger SECONDARY_QUADTREES_CREATED = new AtomicInteger();
 
     private DistantHorizonsBridge() {}
 
     public static void beforeViewportWorldRender(PlayerSlot slot) {
         activeRenderingSlot = slot;
+        publishSlotSnapshotFromCurrentContext(slot, false);
         if (slot.isPrimary()) {
             return;
         }
@@ -112,11 +122,13 @@ public final class DistantHorizonsBridge {
 
     public static void afterViewportWorldRender(PlayerSlot slot) {
         try {
+            // Refresh snapshot with the slot's freshly updated camera position before restoring Primary.
+            publishSlotSnapshotFromCurrentContext(slot, true);
             if (!slot.isPrimary() && activeSwappedSecondary != null) {
                 DhHandles h = handles;
                 if (h != null) {
                     try {
-                        // Persist updated secondary GPU/TAA/camera state and immediately restore Primary.
+                        // Persist updated secondary GPU/TAA/camera/zoom state and immediately restore Primary.
                         captureInto(h, activeSwappedSecondary);
                         applyFrom(h, PRIMARY_STASH);
                     } catch (Throwable t) {
@@ -131,11 +143,20 @@ public final class DistantHorizonsBridge {
     }
 
     public static void onPlayerLevelChanged(PlayerSlot slot, @Nullable ClientLevel newLevel) {
+        if (newLevel == null) {
+            SLOT_SNAPSHOTS.remove(slot.slotIndex());
+        } else {
+            LocalPlayer p = slot.isPrimary() ? Minecraft.getInstance().player : slot.context().player();
+            if (p != null) {
+                SLOT_SNAPSHOTS.put(slot.slotIndex(),
+                        new SlotWorldSnapshot(newLevel.dimension(), (int) Math.floor(p.getX()), (int) Math.floor(p.getZ())));
+            }
+        }
         if (slot.isPrimary()) {
             return;
         }
         SlotDhState state = SECONDARY_STATES.computeIfAbsent(slot.slotIndex(), k -> new SlotDhState());
-        state.closeFarRenderState();
+        state.closeSlotRenderState();
 
         AbstractDhWorld world = SharedApi.getAbstractDhWorld();
         if (!(world instanceof IDhClientWorld clientWorld)) {
@@ -182,6 +203,7 @@ public final class DistantHorizonsBridge {
     }
 
     public static void onPlayerDisposed(PlayerSlot slot) {
+        SLOT_SNAPSHOTS.remove(slot.slotIndex());
         if (slot.isPrimary()) {
             return;
         }
@@ -190,7 +212,7 @@ public final class DistantHorizonsBridge {
             return;
         }
 
-        state.closeFarRenderState();
+        state.closeSlotRenderState();
 
         IClientLevelWrapper prevWrapper = state.trackedLevelWrapper;
         state.trackedLevelWrapper = null;
@@ -217,8 +239,56 @@ public final class DistantHorizonsBridge {
     }
 
     /**
+     * Thread-safe check used by {@link DhClientServerLevel#clientTick()} and {@link DhClientLevel#clientTick()}
+     * to determine whether any active split-screen player currently occupies {@code dhClientLevel}'s dimension.
+     */
+    public static boolean hasAnySlotInDhLevel(IDhClientLevel dhClientLevel) {
+        ResourceKey<Level> targetDim = resolveDimensionKey(dhClientLevel);
+        if (targetDim == null) {
+            return false;
+        }
+        for (PlayerSlot slot : SplitSessionManager.get().slots()) {
+            SlotWorldSnapshot snap = SLOT_SNAPSHOTS.get(slot.slotIndex());
+            if (snap != null && targetDim.equals(snap.dimension())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Thread-safe lookup for a player's block position inside {@code dhClientLevel}'s dimension
+     * (preferring Primary when present), used for dedicated-server {@code SyncOnLoadRequestQueue}.
+     */
+    public static @Nullable DhBlockPos2D getPrimaryOrFirstSlotPosInDhLevel(IDhClientLevel dhClientLevel) {
+        ResourceKey<Level> targetDim = resolveDimensionKey(dhClientLevel);
+        if (targetDim == null) {
+            return null;
+        }
+        DhBlockPos2D fallback = null;
+        for (PlayerSlot slot : SplitSessionManager.get().slots()) {
+            SlotWorldSnapshot snap = SLOT_SNAPSHOTS.get(slot.slotIndex());
+            if (snap != null && targetDim.equals(snap.dimension())) {
+                DhBlockPos2D pos = new DhBlockPos2D(snap.blockX(), snap.blockZ());
+                if (slot.isPrimary()) {
+                    return pos;
+                }
+                if (fallback == null) {
+                    fallback = pos;
+                }
+            }
+        }
+        return fallback;
+    }
+
+    /**
      * Called from {@link dev.tandemcraft.mixin.compat.distanthorizons.DistantHorizonsClientLevelModuleMixin}
      * on DH's background {@code ClientTickTimer} thread.
+     * <p>
+     * Primary (Slot 0) exclusively ticks {@code ClientRenderStateRef} at Primary's exact position,
+     * while each secondary slot in {@code dhClientLevel}'s dimension maintains and ticks its own
+     * dedicated {@link ClientLevelModule.ClientRenderState} (sharing {@code FullDataSourceProviderV2})
+     * at that secondary player's exact position.
      *
      * @return {@code true} if split-screen handled this tick; {@code false} to let vanilla DH run.
      */
@@ -231,111 +301,100 @@ public final class DistantHorizonsBridge {
             return false;
         }
 
-        ClientLevelModule.ClientRenderState sharedState = renderStateRef.get();
-        if (sharedState == null) {
+        ClientLevelModule.ClientRenderState primaryRenderState = renderStateRef.get();
+        if (primaryRenderState == null) {
             return true;
         }
 
-        // Handle DH render distance config changes on the shared render state.
-        if (sharedState.viewDiameterInBlocks != ClientLevelModule.ClientRenderState.getViewDiameterInBlocks()) {
-            sharedState.close();
+        int expectedDiameter = ClientLevelModule.ClientRenderState.getViewDiameterInBlocks();
+        if (primaryRenderState.viewDiameterInBlocks != expectedDiameter) {
+            primaryRenderState.close();
             renderStateRef.set(null);
-            sharedState = new ClientLevelModule.ClientRenderState(dhClientLevel, dhClientLevel.getFullDataProvider());
-            renderStateRef.set(sharedState);
+            primaryRenderState = new ClientLevelModule.ClientRenderState(dhClientLevel, dhClientLevel.getFullDataProvider());
+            renderStateRef.set(primaryRenderState);
         }
 
         ResourceKey<Level> targetDim = resolveDimensionKey(dhClientLevel);
         if (targetDim == null) {
-            return false;
+            return true;
         }
 
-        List<PlayerSlot> slotsInDim = new ArrayList<>();
-        PlayerSlot anchorSlot = null;
         for (PlayerSlot slot : manager.slots()) {
-            ClientLevel slotLevel = getSlotLevelSafe(slot);
-            LocalPlayer slotPlayer = getSlotPlayerSafe(slot);
-            if (slotLevel == null || slotPlayer == null) continue;
-            if (targetDim.equals(slotLevel.dimension())) {
-                slotsInDim.add(slot);
-                if (slot.isPrimary()) {
-                    anchorSlot = slot;
-                }
+            SlotWorldSnapshot snap = SLOT_SNAPSHOTS.get(slot.slotIndex());
+            if (snap == null || !targetDim.equals(snap.dimension())) {
+                continue;
             }
-        }
+            DhBlockPos2D slotPos = new DhBlockPos2D(snap.blockX(), snap.blockZ());
 
-        if (slotsInDim.isEmpty()) {
-            return true;
-        }
-        if (anchorSlot == null) {
-            anchorSlot = slotsInDim.get(0);
-        }
-
-        LocalPlayer anchorPlayer = getSlotPlayerSafe(anchorSlot);
-        if (anchorPlayer == null) {
-            return true;
-        }
-
-        double anchorX = anchorPlayer.getX();
-        double anchorZ = anchorPlayer.getZ();
-        double viewDiameter = Math.max(256.0, sharedState.viewDiameterInBlocks);
-        double activateDist = viewDiameter * FAR_SPLIT_ACTIVATE_RATIO;
-        double releaseDist = viewDiameter * FAR_SPLIT_RELEASE_RATIO;
-
-        double sumX = anchorX;
-        double sumZ = anchorZ;
-        int nearbyCount = 1;
-
-        for (PlayerSlot slot : slotsInDim) {
-            if (slot == anchorSlot) continue;
-            LocalPlayer p = getSlotPlayerSafe(slot);
-            if (p == null) continue;
-            double dx = p.getX() - anchorX;
-            double dz = p.getZ() - anchorZ;
-            double dist = Math.hypot(dx, dz);
-
-            SlotDhState slotState = SECONDARY_STATES.computeIfAbsent(slot.slotIndex(), k -> new SlotDhState());
-            boolean hasFar = slotState.farRenderState != null && slotState.farRenderStateLevel == dhClientLevel;
-
-            if (!hasFar && dist > activateDist) {
-                // Secondary player walked far outside Primary's LOD ring in the same dimension:
-                // spin up a dedicated LodQuadTree sharing the same FullDataSourceProviderV2.
-                slotState.closeFarRenderState();
-                slotState.farRenderState = new ClientLevelModule.ClientRenderState(dhClientLevel, dhClientLevel.getFullDataProvider());
-                slotState.farRenderStateLevel = dhClientLevel;
-                FAR_QUADTREES_CREATED.incrementAndGet();
-                hasFar = true;
-            } else if (hasFar && dist < releaseDist) {
-                slotState.closeFarRenderState();
-                hasFar = false;
-            }
-
-            if (hasFar) {
-                ClientLevelModule.ClientRenderState farState = slotState.farRenderState;
-                if (farState != null) {
-                    if (farState.viewDiameterInBlocks != ClientLevelModule.ClientRenderState.getViewDiameterInBlocks()) {
-                        farState.close();
-                        farState = new ClientLevelModule.ClientRenderState(dhClientLevel, dhClientLevel.getFullDataProvider());
-                        slotState.farRenderState = farState;
-                    }
-                    farState.quadtree.tryTick(new DhBlockPos2D((int) Math.floor(p.getX()), (int) Math.floor(p.getZ())));
-                }
+            if (slot.isPrimary()) {
+                primaryRenderState.quadtree.tryTick(slotPos);
             } else {
-                sumX += p.getX();
-                sumZ += p.getZ();
-                nearbyCount++;
+                SlotDhState slotState = SECONDARY_STATES.computeIfAbsent(slot.slotIndex(), k -> new SlotDhState());
+                ClientLevelModule.ClientRenderState secRenderState = slotState.getOrCreateRenderState(dhClientLevel, expectedDiameter);
+                if (secRenderState != null) {
+                    secRenderState.quadtree.tryTick(slotPos);
+                }
             }
         }
-
-        int centerX = (int) Math.floor(sumX / nearbyCount);
-        int centerZ = (int) Math.floor(sumZ / nearbyCount);
-        sharedState.quadtree.tryTick(new DhBlockPos2D(centerX, centerZ));
         return true;
     }
 
     /**
-     * Returns a secondary slot's dedicated far-distance {@link RenderBufferHandler} if the currently
-     * rendering secondary player has one active for {@code dhClientLevel}, or {@code null} to use
-     * the level's shared {@link RenderBufferHandler}.
+     * Forwards {@code ClientLevelModule.OnDataSourceUpdated} / {@code reloadPos} to all secondary
+     * per-slot quadtrees attached to {@code dhClientLevel} so newly generated or modified chunks
+     * update cleanly on every player's viewport.
+     */
+    public static void onDataSourceUpdated(IDhClientLevel dhClientLevel, long sectionPos) {
+        for (SlotDhState state : SECONDARY_STATES.values()) {
+            ClientLevelModule.ClientRenderState sec = state.slotRenderState;
+            if (sec != null && state.slotRenderStateLevel == dhClientLevel && sec.quadtree != null) {
+                sec.quadtree.queuePosToReload(sectionPos);
+            }
+        }
+    }
+
+    /**
+     * Forwards {@code ClientLevelModule.clearRenderCache()} to all secondary per-slot quadtrees
+     * attached to {@code dhClientLevel}.
+     */
+    public static void onClearRenderCache(IDhClientLevel dhClientLevel) {
+        for (SlotDhState state : SECONDARY_STATES.values()) {
+            ClientLevelModule.ClientRenderState sec = state.slotRenderState;
+            if (sec != null && state.slotRenderStateLevel == dhClientLevel && sec.quadtree != null) {
+                sec.quadtree.clearRenderDataCache();
+            }
+        }
+    }
+
+    /**
+     * Forwards {@code ClientLevelModule.onGeneratorPlanChanged()} to all secondary per-slot quadtrees
+     * attached to {@code dhClientLevel}.
+     */
+    public static void onGeneratorPlanChanged(IDhClientLevel dhClientLevel) {
+        for (SlotDhState state : SECONDARY_STATES.values()) {
+            ClientLevelModule.ClientRenderState sec = state.slotRenderState;
+            if (sec != null && state.slotRenderStateLevel == dhClientLevel && sec.quadtree != null) {
+                sec.quadtree.onConfigValueSet();
+            }
+        }
+    }
+
+    /**
+     * Closes any secondary per-slot {@link ClientLevelModule.ClientRenderState} attached to
+     * {@code dhClientLevel} when DH stops or closes that level's renderer.
+     */
+    public static void onLevelRendererStopped(IDhClientLevel dhClientLevel) {
+        for (SlotDhState state : SECONDARY_STATES.values()) {
+            if (state.slotRenderStateLevel == dhClientLevel) {
+                state.closeSlotRenderState();
+            }
+        }
+    }
+
+    /**
+     * Returns a secondary slot's dedicated {@link RenderBufferHandler} if the currently rendering
+     * secondary player has one active for {@code dhClientLevel}, or {@code null} to use the level's
+     * primary {@link RenderBufferHandler}.
      */
     public static @Nullable RenderBufferHandler getActiveSlotOverrideBufferHandler(IDhClientLevel dhClientLevel) {
         PlayerSlot slot = activeRenderingSlot;
@@ -346,9 +405,9 @@ public final class DistantHorizonsBridge {
         if (state == null) {
             return null;
         }
-        ClientLevelModule.ClientRenderState far = state.farRenderState;
-        if (far != null && state.farRenderStateLevel == dhClientLevel) {
-            return far.renderBufferHandler;
+        ClientLevelModule.ClientRenderState sec = state.slotRenderState;
+        if (sec != null && state.slotRenderStateLevel == dhClientLevel) {
+            return sec.renderBufferHandler;
         }
         return null;
     }
@@ -363,8 +422,8 @@ public final class DistantHorizonsBridge {
         return CROSS_DIM_LEVELS_LOADED.get();
     }
 
-    public static int farQuadtreesCreated() {
-        return FAR_QUADTREES_CREATED.get();
+    public static int secondaryQuadtreesCreated() {
+        return SECONDARY_QUADTREES_CREATED.get();
     }
 
     public static int trackedSecondaryStateCount() {
@@ -400,47 +459,106 @@ public final class DistantHorizonsBridge {
                 && sec.metaTextureHeight == expectedHeight;
     }
 
-    public static void resetDiagnostics() {
-        ISOLATED_RENDER_PASSES.set(0);
-        CROSS_DIM_LEVELS_LOADED.set(0);
-        FAR_QUADTREES_CREATED.set(0);
+    public static boolean hasDistinctSecondaryQuadtree(int slotIndex) {
+        SlotDhState sec = SECONDARY_STATES.get(slotIndex);
+        if (sec == null || sec.slotRenderState == null || sec.slotRenderStateLevel == null) {
+            return false;
+        }
+        RenderBufferHandler primaryHandler = sec.slotRenderStateLevel.getRenderBufferHandler();
+        return sec.slotRenderState.renderBufferHandler != null
+                && sec.slotRenderState.renderBufferHandler != primaryHandler;
     }
 
-    // --- Internals ---
+    /**
+     * Returns {@code int[]{centerX, centerZ}} for the primary (slot 0) or secondary (slotIndex > 0)
+     * active {@code LodQuadTree}, or {@code null} if not initialized yet.
+     */
+    public static int @Nullable [] getQuadtreeCenter(int slotIndex) {
+        var qt = resolveQuadTreeForDiagnostics(slotIndex);
+        if (qt == null) {
+            return null;
+        }
+        DhBlockPos2D c = qt.getCenterBlockPos();
+        return c != null ? new int[]{c.x, c.z} : null;
+    }
 
-    private static @Nullable ResourceKey<Level> resolveDimensionKey(IDhClientLevel dhClientLevel) {
-        try {
-            IClientLevelWrapper wrapper = dhClientLevel.getClientLevelWrapper();
-            if (wrapper != null && wrapper.getWrappedMcObject() instanceof ClientLevel cl) {
-                return cl.dimension();
+    /**
+     * Returns all currently enabled {@code LodRenderSection.pos} keys for the given slot's
+     * {@code LodQuadTree}, used by integration tests to verify zero LOD section flickering.
+     */
+    public static long @Nullable [] getEnabledSectionPositions(int slotIndex) {
+        var qt = resolveQuadTreeForDiagnostics(slotIndex);
+        if (qt == null) {
+            return null;
+        }
+        java.util.ArrayList<com.seibel.distanthorizons.core.render.QuadTree.LodRenderSection> sections = new java.util.ArrayList<>();
+        qt.populateListWithEnabledRenderSections(sections);
+        long[] positions = new long[sections.size()];
+        for (int i = 0; i < sections.size(); i++) {
+            var s = sections.get(i);
+            positions[i] = s != null ? s.pos : Long.MIN_VALUE;
+        }
+        return positions;
+    }
+
+    private static @Nullable com.seibel.distanthorizons.core.render.QuadTree.LodQuadTree resolveQuadTreeForDiagnostics(int slotIndex) {
+        if (slotIndex > 0) {
+            SlotDhState sec = SECONDARY_STATES.get(slotIndex);
+            return (sec != null && sec.slotRenderState != null) ? sec.slotRenderState.quadtree : null;
+        }
+        for (SlotDhState sec : SECONDARY_STATES.values()) {
+            if (sec.slotRenderStateLevel != null) {
+                RenderBufferHandler primaryHandler = sec.slotRenderStateLevel.getRenderBufferHandler();
+                if (primaryHandler != null && primaryHandler.lodQuadTree != null) {
+                    return primaryHandler.lodQuadTree;
+                }
             }
-        } catch (Throwable ignored) {
         }
         return null;
     }
 
-    private static @Nullable ClientLevel getSlotLevelSafe(PlayerSlot slot) {
-        if (!slot.isPrimary()) {
-            return slot.context().level();
-        }
-        // When Primary is not swapped out, read live mc.level; if secondary is currently swapped in,
-        // ContextManager saved Primary's level in its snapshot, so fall back to slot.context().level().
-        Minecraft mc = Minecraft.getInstance();
-        if (mc != null && !ContextManager.isInSecondaryContext() && mc.level != null) {
-            return mc.level;
-        }
-        return slot.context().level();
+    public static void resetDiagnostics() {
+        ISOLATED_RENDER_PASSES.set(0);
+        CROSS_DIM_LEVELS_LOADED.set(0);
+        SECONDARY_QUADTREES_CREATED.set(0);
     }
 
-    private static @Nullable LocalPlayer getSlotPlayerSafe(PlayerSlot slot) {
-        if (!slot.isPrimary()) {
-            return slot.context().player();
-        }
+    // --- Internals ---
+
+    private static void publishSlotSnapshotFromCurrentContext(PlayerSlot slot, boolean preferCamera) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc != null && !ContextManager.isInSecondaryContext() && mc.player != null) {
-            return mc.player;
+        if (mc == null || mc.level == null || mc.player == null) {
+            return;
         }
-        return slot.context().player();
+        double x = mc.player.getX();
+        double z = mc.player.getZ();
+        if (preferCamera && mc.gameRenderer != null) {
+            var cam = mc.gameRenderer.getMainCamera();
+            if (cam != null && cam.isInitialized()) {
+                Vec3 camPos = cam.getPosition();
+                x = camPos.x;
+                z = camPos.z;
+            }
+        }
+        SLOT_SNAPSHOTS.put(slot.slotIndex(),
+                new SlotWorldSnapshot(mc.level.dimension(), (int) Math.floor(x), (int) Math.floor(z)));
+    }
+
+    private static @Nullable ResourceKey<Level> resolveDimensionKey(IDhClientLevel dhClientLevel) {
+        try {
+            // Prefer getLevelWrapper() first: on DhClientServerLevel this returns the immutable
+            // IServerLevelWrapper (wrapping ServerLevel) without ever reading MC_CLIENT.getWrappedClientLevel().
+            ILevelWrapper levelWrapper = dhClientLevel.getLevelWrapper();
+            if (levelWrapper != null && levelWrapper.getWrappedMcObject() instanceof Level lvl) {
+                return lvl.dimension();
+            }
+            IClientLevelWrapper clientWrapper = dhClientLevel.getClientLevelWrapper();
+            if (clientWrapper != null && clientWrapper.getWrappedMcObject() instanceof Level lvl) {
+                return lvl.dimension();
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     private static @Nullable DhHandles resolveHandles() {
@@ -501,6 +619,14 @@ public final class DistantHorizonsBridge {
             if (camPos != null) dst.lastCameraPosForSpeedCheck.set(camPos);
             dst.msSinceLastSpeedCheck = h.clientApiMsSinceSpeedCheck.getLong(ClientApi.INSTANCE);
         }
+
+        CameraZoom zoom = CameraZoom.INSTANCE;
+        if (zoom != null) {
+            dst.zoomMagnification = zoom.magnification;
+            dst.zoomConeTanHalfAngle = zoom.coneTanHalfAngle;
+            dst.zoomLookDirectionX = zoom.lookDirectionX;
+            dst.zoomLookDirectionZ = zoom.lookDirectionZ;
+        }
     }
 
     private static void applyFrom(DhHandles h, SlotDhState src) throws IllegalAccessException {
@@ -544,6 +670,14 @@ public final class DistantHorizonsBridge {
         if (h.clientApiLastCameraPos != null && h.clientApiMsSinceSpeedCheck != null) {
             h.clientApiLastCameraPos.set(ClientApi.INSTANCE, src.lastCameraPosForSpeedCheck.copy());
             h.clientApiMsSinceSpeedCheck.setLong(ClientApi.INSTANCE, src.msSinceLastSpeedCheck);
+        }
+
+        CameraZoom zoom = CameraZoom.INSTANCE;
+        if (zoom != null) {
+            zoom.magnification = src.zoomMagnification;
+            zoom.coneTanHalfAngle = src.zoomConeTanHalfAngle;
+            zoom.lookDirectionX = src.zoomLookDirectionX;
+            zoom.lookDirectionZ = src.zoomLookDirectionZ;
         }
     }
 
@@ -797,22 +931,48 @@ public final class DistantHorizonsBridge {
         final PostPassState farFade = new PostPassState();
         final PostPassState vanillaFade = new PostPassState();
 
-        // ClientApi camera speed tracking
+        // ClientApi camera speed tracking & CameraZoom isolation
         final DhVec3d lastCameraPosForSpeedCheck = new DhVec3d();
         long msSinceLastSpeedCheck = 0L;
+        double zoomMagnification = CameraZoom.NOT_ZOOMED_MAGNIFICATION;
+        double zoomConeTanHalfAngle = 0.0;
+        double zoomLookDirectionX = 0.0;
+        double zoomLookDirectionZ = 0.0;
 
-        // Level tracking & optional far-distance LodQuadTree
+        // Level tracking & dedicated per-slot LodQuadTree + RenderBufferHandler
         @Nullable IClientLevelWrapper trackedLevelWrapper = null;
-        volatile @Nullable ClientLevelModule.ClientRenderState farRenderState = null;
-        volatile @Nullable IDhClientLevel farRenderStateLevel = null;
+        volatile @Nullable ClientLevelModule.ClientRenderState slotRenderState = null;
+        volatile @Nullable IDhClientLevel slotRenderStateLevel = null;
 
-        synchronized void closeFarRenderState() {
-            ClientLevelModule.ClientRenderState far = this.farRenderState;
-            this.farRenderState = null;
-            this.farRenderStateLevel = null;
-            if (far != null) {
+        synchronized @Nullable ClientLevelModule.ClientRenderState getOrCreateRenderState(
+                IDhClientLevel dhClientLevel, int expectedViewDiameter
+        ) {
+            ClientLevelModule.ClientRenderState cur = this.slotRenderState;
+            if (cur != null && this.slotRenderStateLevel == dhClientLevel
+                    && cur.viewDiameterInBlocks == expectedViewDiameter) {
+                return cur;
+            }
+            closeSlotRenderState();
+            try {
+                ClientLevelModule.ClientRenderState created =
+                        new ClientLevelModule.ClientRenderState(dhClientLevel, dhClientLevel.getFullDataProvider());
+                this.slotRenderStateLevel = dhClientLevel;
+                this.slotRenderState = created;
+                SECONDARY_QUADTREES_CREATED.incrementAndGet();
+                return created;
+            } catch (Throwable t) {
+                LOGGER.warn("Failed to create per-slot Distant Horizons ClientRenderState", t);
+                return null;
+            }
+        }
+
+        synchronized void closeSlotRenderState() {
+            ClientLevelModule.ClientRenderState cur = this.slotRenderState;
+            this.slotRenderState = null;
+            this.slotRenderStateLevel = null;
+            if (cur != null) {
                 try {
-                    far.close();
+                    cur.close();
                 } catch (Throwable ignored) {
                 }
             }

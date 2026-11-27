@@ -1,5 +1,6 @@
 package dev.tandemcraft.mixin.compat.distanthorizons;
 
+import com.seibel.distanthorizons.core.dataObjects.fullData.sources.FullDataSourceV2;
 import com.seibel.distanthorizons.core.level.ClientLevelModule;
 import com.seibel.distanthorizons.core.level.IDhClientLevel;
 import dev.tandemcraft.render.extension.distanthorizons.DistantHorizonsBridge;
@@ -13,9 +14,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Routes Distant Horizons' background {@code ClientLevelModule.clientTick()} through
- * {@link DistantHorizonsBridge} while split-screen is active so LOD quadtree centering is
- * dimension-aware and race-free against render-thread context swaps.
+ * Routes Distant Horizons' background {@code ClientLevelModule.clientTick()} and forwards
+ * data/cache invalidation and teardown callbacks to per-slot secondary {@code ClientRenderState}s
+ * owned by {@link DistantHorizonsBridge}.
  */
 @Mixin(value = ClientLevelModule.class, remap = false)
 public abstract class DistantHorizonsClientLevelModuleMixin {
@@ -33,5 +34,37 @@ public abstract class DistantHorizonsClientLevelModuleMixin {
         if (DistantHorizonsBridge.handleClientLevelTick(this.clientLevel, this.ClientRenderStateRef)) {
             ci.cancel();
         }
+    }
+
+    @Inject(method = "OnDataSourceUpdated(Lcom/seibel/distanthorizons/core/dataObjects/fullData/sources/FullDataSourceV2;)V", at = @At("TAIL"))
+    private void tandem$onDataSourceUpdated(FullDataSourceV2 fullDataSource, CallbackInfo ci) {
+        if (fullDataSource != null) {
+            DistantHorizonsBridge.onDataSourceUpdated(this.clientLevel, fullDataSource.getPos());
+        }
+    }
+
+    @Inject(method = "reloadPos", at = @At("TAIL"))
+    private void tandem$onReloadPos(long pos, CallbackInfo ci) {
+        DistantHorizonsBridge.onDataSourceUpdated(this.clientLevel, pos);
+    }
+
+    @Inject(method = "clearRenderCache", at = @At("TAIL"))
+    private void tandem$onClearRenderCache(CallbackInfo ci) {
+        DistantHorizonsBridge.onClearRenderCache(this.clientLevel);
+    }
+
+    @Inject(method = "onGeneratorPlanChanged", at = @At("TAIL"))
+    private void tandem$onGeneratorPlanChanged(CallbackInfo ci) {
+        DistantHorizonsBridge.onGeneratorPlanChanged(this.clientLevel);
+    }
+
+    @Inject(method = "stopRenderer", at = @At("TAIL"))
+    private void tandem$onStopRenderer(CallbackInfo ci) {
+        DistantHorizonsBridge.onLevelRendererStopped(this.clientLevel);
+    }
+
+    @Inject(method = "close", at = @At("HEAD"))
+    private void tandem$onClose(CallbackInfo ci) {
+        DistantHorizonsBridge.onLevelRendererStopped(this.clientLevel);
     }
 }

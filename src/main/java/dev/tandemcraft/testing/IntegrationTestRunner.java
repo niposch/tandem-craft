@@ -121,6 +121,7 @@ public final class IntegrationTestRunner {
         TEST_13B_DH_NORMAL_CREATE,
         TEST_13B_DH_NORMAL_WAIT_WORLD,
         TEST_13B_DH_NORMAL_CAPTURE,
+        TEST_13C_DH_FAR_FACING_STABILITY,
         DISCONNECT_WORLD,
         WAIT_DISCONNECT_AND_EXIT,
         FINISHED
@@ -153,6 +154,18 @@ public final class IntegrationTestRunner {
     private boolean dhP3DistinctMeta;
     private boolean dhP2MetaSized;
     private boolean dhP3MetaSized;
+    private int dhFarP1MaxDrift;
+    private int dhFarP2MaxDrift;
+    private int dhFarCenterSamples;
+    private boolean dhFarDistinctQuadtrees;
+    private final java.util.Set<Long> dhFarP1PrevSections = new java.util.HashSet<>();
+    private final java.util.Set<Long> dhFarP1DisabledSections = new java.util.HashSet<>();
+    private final java.util.Set<Long> dhFarP2PrevSections = new java.util.HashSet<>();
+    private final java.util.Set<Long> dhFarP2DisabledSections = new java.util.HashSet<>();
+    private int dhFarP1SectionFlickers;
+    private int dhFarP2SectionFlickers;
+    private int dhFarP1SectionCount;
+    private int dhFarP2SectionCount;
     private int layoutCycleIndex = 0;
     private static final SplitLayoutMode[] LAYOUTS_TO_TEST = {
             SplitLayoutMode.AUTO,
@@ -1456,6 +1469,111 @@ public final class IntegrationTestRunner {
                     recordResult("13b_dh_normal_world_visual_and_pixel_regression",
                             pixelsOk && renderErrors == 0,
                             visualSummary + ", renderErrors=" + renderErrors);
+                    dhFarP1MaxDrift = 0;
+                    dhFarP2MaxDrift = 0;
+                    dhFarCenterSamples = 0;
+                    dhFarDistinctQuadtrees = false;
+                    dhFarP1PrevSections.clear();
+                    dhFarP1DisabledSections.clear();
+                    dhFarP2PrevSections.clear();
+                    dhFarP2DisabledSections.clear();
+                    dhFarP1SectionFlickers = 0;
+                    dhFarP2SectionFlickers = 0;
+                    dhFarP1SectionCount = 0;
+                    dhFarP2SectionCount = 0;
+                    transitionTo(Phase.TEST_13C_DH_FAR_FACING_STABILITY);
+                }
+            }
+
+            case TEST_13C_DH_FAR_FACING_STABILITY -> {
+                // Place P1 at (0, y, 0) looking East (-90 yaw) and P2 at (400, y, 0) looking West (+90 yaw),
+                // 400 blocks apart and staring straight at each other's terrain/LODs.
+                if (phaseTicks == 1) {
+                    IntegratedServer server = mc.getSingleplayerServer();
+                    if (server != null) {
+                        java.util.UUID p1Uuid = mc.player.getUUID();
+                        java.util.UUID p2Uuid = p2Slot.context().player().getUUID();
+                        server.execute(() -> {
+                            var p1Srv = server.getPlayerList().getPlayer(p1Uuid);
+                            var p2Srv = server.getPlayerList().getPlayer(p2Uuid);
+                            if (p1Srv != null) {
+                                int topY = p1Srv.serverLevel().getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, 0, 0);
+                                double y = Math.max(132.0, topY + 30.0);
+                                p1Srv.setGameMode(GameType.CREATIVE);
+                                p1Srv.getAbilities().flying = true;
+                                p1Srv.onUpdateAbilities();
+                                p1Srv.teleportTo(p1Srv.serverLevel(), 0.5, y, 0.5, -90.0f, 16.0f);
+                            }
+                            if (p2Srv != null) {
+                                int topY = p2Srv.serverLevel().getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, 400, 0);
+                                double y = Math.max(132.0, topY + 30.0);
+                                p2Srv.setGameMode(GameType.CREATIVE);
+                                p2Srv.getAbilities().flying = true;
+                                p2Srv.onUpdateAbilities();
+                                p2Srv.teleportTo(p2Srv.serverLevel(), 400.5, y, 0.5, 90.0f, 16.0f);
+                            }
+                        });
+                    }
+                }
+                // After letting chunks + DH LODs stabilize (~10s = 200 ticks), sample quadtree centers
+                // over 40 ticks (2 seconds / ~20 DH 100ms ClientTickTimer cycles) and capture two frames
+                // 600ms (12 ticks) apart to assert zero center jumping and zero LOD quality flickering.
+                if (phaseTicks >= 200 && phaseTicks < 240 && p2Slot != null) {
+                    boolean distinct = invokeDhBoolInt("hasDistinctSecondaryQuadtree", p2Slot.slotIndex());
+                    int[] p1Center = invokeDhIntArrayInt("getQuadtreeCenter", 0);
+                    int[] p2Center = invokeDhIntArrayInt("getQuadtreeCenter", p2Slot.slotIndex());
+                    long[] p1Sections = invokeDhLongArrayInt("getEnabledSectionPositions", 0);
+                    long[] p2Sections = invokeDhLongArrayInt("getEnabledSectionPositions", p2Slot.slotIndex());
+                    if (distinct && p1Center != null && p2Center != null) {
+                        dhFarDistinctQuadtrees = true;
+                        int p1Drift = (int) Math.round(Math.hypot(p1Center[0] - 0, p1Center[1] - 0));
+                        int p2Drift = (int) Math.round(Math.hypot(p2Center[0] - 400, p2Center[1] - 0));
+                        dhFarP1MaxDrift = Math.max(dhFarP1MaxDrift, p1Drift);
+                        dhFarP2MaxDrift = Math.max(dhFarP2MaxDrift, p2Drift);
+                        dhFarCenterSamples++;
+                    }
+                    if (p1Sections != null) {
+                        dhFarP1SectionCount = Math.max(dhFarP1SectionCount, p1Sections.length);
+                        dhFarP1SectionFlickers += trackSectionFlickers(p1Sections, dhFarP1PrevSections, dhFarP1DisabledSections);
+                    }
+                    if (p2Sections != null) {
+                        dhFarP2SectionCount = Math.max(dhFarP2SectionCount, p2Sections.length);
+                        dhFarP2SectionFlickers += trackSectionFlickers(p2Sections, dhFarP2PrevSections, dhFarP2DisabledSections);
+                    }
+                }
+                if (phaseTicks == 225) {
+                    Path shot1 = mc.gameDirectory.toPath().resolve("screenshots").resolve("dh_far_facing_t1.png");
+                    SplitRenderOrchestrator.get().requestFrameCapture(shot1, false);
+                } else if (phaseTicks == 237) {
+                    Path shot2 = mc.gameDirectory.toPath().resolve("screenshots").resolve("dh_far_facing_t2.png");
+                    SplitRenderOrchestrator.get().requestFrameCapture(shot2, false);
+                } else if (phaseTicks >= 242) {
+                    Path shot1 = mc.gameDirectory.toPath().resolve("screenshots").resolve("dh_far_facing_t1.png");
+                    Path shot2 = mc.gameDirectory.toPath().resolve("screenshots").resolve("dh_far_facing_t2.png");
+                    int renderErrors = SplitRenderOrchestrator.get().renderErrorCount();
+                    String frame1Check = verifySplitFramePixels(shot1);
+                    String frame2Check = verifySplitFramePixels(shot2);
+                    String stabilityCheck = verifyTemporalLodStability(shot1, shot2);
+                    boolean ok = dhFarDistinctQuadtrees
+                            && dhFarCenterSamples >= 35
+                            && dhFarP1MaxDrift <= 2
+                            && dhFarP2MaxDrift <= 2
+                            && dhFarP1SectionCount > 0
+                            && dhFarP2SectionCount > 0
+                            && dhFarP1SectionFlickers == 0
+                            && dhFarP2SectionFlickers == 0
+                            && frame1Check.startsWith("OK:")
+                            && frame2Check.startsWith("OK:")
+                            && stabilityCheck.startsWith("OK:")
+                            && renderErrors == 0;
+                    recordResult(
+                            "13c_dh_far_apart_facing_each_other_no_lod_flicker",
+                            ok,
+                            String.format("distinctQT=%s, samples=%d, maxDrift=(%d,%d), sections=(%d,%d), sectionFlickers=(%d,%d), stability=[%s], f1=[%s], renderErrors=%d",
+                                    dhFarDistinctQuadtrees, dhFarCenterSamples, dhFarP1MaxDrift, dhFarP2MaxDrift,
+                                    dhFarP1SectionCount, dhFarP2SectionCount, dhFarP1SectionFlickers, dhFarP2SectionFlickers,
+                                    stabilityCheck, frame1Check, renderErrors)
+                    );
                     while (SplitSessionManager.get().playerCount() > 1) {
                         SplitSessionManager.get().removeSecondaryPlayer(SplitSessionManager.get().playerCount() - 1);
                     }
@@ -1566,6 +1684,111 @@ public final class IntegrationTestRunner {
         }
     }
 
+    private static int[] invokeDhIntArrayInt(String methodName, int arg) {
+        try {
+            Class<?> cls = Class.forName("dev.tandemcraft.render.extension.distanthorizons.DistantHorizonsBridge");
+            return (int[]) cls.getMethod(methodName, int.class).invoke(null, arg);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static long[] invokeDhLongArrayInt(String methodName, int arg) {
+        try {
+            Class<?> cls = Class.forName("dev.tandemcraft.render.extension.distanthorizons.DistantHorizonsBridge");
+            return (long[]) cls.getMethod(methodName, int.class).invoke(null, arg);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * Counts any LOD section that was enabled, later disabled, and then re-enabled again while
+     * the player is stationary. One-way initial worldgen refinement produces 0 re-enables, whereas
+     * LOD quality flickering (toggling between coarser and finer nodes) produces repeated re-enables.
+     */
+    private static int trackSectionFlickers(
+            long[] currentSections,
+            java.util.Set<Long> prevEnabled,
+            java.util.Set<Long> everDisabled
+    ) {
+        java.util.Set<Long> currentSet = new java.util.HashSet<>(currentSections.length * 2);
+        int flickers = 0;
+        for (long pos : currentSections) {
+            if (pos == Long.MIN_VALUE) continue;
+            currentSet.add(pos);
+            if (!prevEnabled.isEmpty() && !prevEnabled.contains(pos) && everDisabled.contains(pos)) {
+                flickers++;
+            }
+        }
+        if (!prevEnabled.isEmpty()) {
+            for (long oldPos : prevEnabled) {
+                if (!currentSet.contains(oldPos)) {
+                    everDisabled.add(oldPos);
+                }
+            }
+        }
+        prevEnabled.clear();
+        prevEnabled.addAll(currentSet);
+        return flickers;
+    }
+
+    /**
+     * Compares two consecutive split-screen PNG captures (~600ms apart) of stationary players facing
+     * each other across a 400-block valley and verifies that the lower/horizon terrain + DH LOD band
+     * remains visually stable (allowing a small fraction for ongoing fresh-world chunk generation).
+     */
+    private static String verifyTemporalLodStability(Path pngA, Path pngB) {
+        if (!Files.exists(pngA) || !Files.exists(pngB)) {
+            return "FAIL: missing screenshot(s)";
+        }
+        try (var inA = Files.newInputStream(pngA);
+             var inB = Files.newInputStream(pngB);
+             var imgA = com.mojang.blaze3d.platform.NativeImage.read(inA);
+             var imgB = com.mojang.blaze3d.platform.NativeImage.read(inB)) {
+            if (imgA.getWidth() != imgB.getWidth() || imgA.getHeight() != imgB.getHeight()) {
+                return "FAIL: size mismatch";
+            }
+            int w = imgA.getWidth();
+            int h = imgA.getHeight();
+            int halfW = w / 2;
+            int y0 = (int) (h * 0.45);
+            int y1 = (int) (h * 0.82);
+
+            double p1DiffRatio = computeBandDiffRatio(imgA, imgB, 20, halfW - 20, y0, y1);
+            double p2DiffRatio = computeBandDiffRatio(imgA, imgB, halfW + 20, w - 20, y0, y1);
+            boolean ok = p1DiffRatio < 0.08 && p2DiffRatio < 0.08;
+            return String.format("%s: p1Diff=%.4f, p2Diff=%.4f", ok ? "OK" : "FAIL", p1DiffRatio, p2DiffRatio);
+        } catch (Throwable t) {
+            return "FAIL: exception comparing screenshots: " + t;
+        }
+    }
+
+    private static double computeBandDiffRatio(
+            com.mojang.blaze3d.platform.NativeImage a,
+            com.mojang.blaze3d.platform.NativeImage b,
+            int x0, int x1, int y0, int y1
+    ) {
+        int total = 0;
+        int changed = 0;
+        for (int y = y0; y < y1; y += 2) {
+            for (int x = x0; x < x1; x += 2) {
+                total++;
+                int pa = a.getPixelRGBA(x, y);
+                int pb = b.getPixelRGBA(x, y);
+                if (pa != pb) {
+                    int dr = Math.abs((pa & 0xFF) - (pb & 0xFF));
+                    int dg = Math.abs(((pa >> 8) & 0xFF) - ((pb >> 8) & 0xFF));
+                    int db = Math.abs(((pa >> 16) & 0xFF) - ((pb >> 16) & 0xFF));
+                    if (dr + dg + db > 18) {
+                        changed++;
+                    }
+                }
+            }
+        }
+        return total > 0 ? (double) changed / total : 1.0;
+    }
+
     /**
      * Verifies pixel-level visual invariants on a captured 2P split-screen PNG:
      * both viewports must contain rendered non-sky terrain, visible top-left slot badges,
@@ -1586,9 +1809,9 @@ public final class IntegrationTestRunner {
             // Count greenish/earthy non-sky terrain pixels in lower world band (y = 55%..82%) of each pane
             int p1Terrain = countTerrainPixels(img, 20, halfW - 20, (int) (h * 0.55), (int) (h * 0.82));
             int p2Terrain = countTerrainPixels(img, halfW + 20, w - 20, (int) (h * 0.55), (int) (h * 0.82));
-            // Verify top-left slot badge (scale=2 -> x=8..80, y=8..32) has dark pill pixels (not bright sky)
-            int p1BadgeDark = countDarkPixels(img, 8, 80, 8, 32);
-            int p2BadgeDark = countDarkPixels(img, halfW + 10, halfW + 82, 8, 32);
+            // Verify top-left slot badge (scale=2 -> x=8..80, y=8..32) has translucent dark pill pixels (even over white clouds)
+            int p1BadgeDark = countBadgePixels(img, 8, 80, 8, 32);
+            int p2BadgeDark = countBadgePixels(img, halfW + 10, halfW + 82, 8, 32);
             // Verify bottom-center HUD hotbar (y = h-42..h-4, center +/- 140px) has dark slot frame pixels
             int p1Hotbar = countDarkPixels(img, halfW / 2 - 140, halfW / 2 + 140, h - 42, h - 4);
             int p2Hotbar = countDarkPixels(img, halfW + halfW / 2 - 140, halfW + halfW / 2 + 140, h - 42, h - 4);
@@ -1623,6 +1846,23 @@ public final class IntegrationTestRunner {
                 int b = (abgr >> 16) & 0xFF;
                 // Exclude bright blue/gray sky (b > 160 && b > g) and pure black voids (r+g+b < 15)
                 if (!(b > 160 && b > g) && (r + g + b) >= 15) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private static int countBadgePixels(com.mojang.blaze3d.platform.NativeImage img, int x0, int x1, int y0, int y1) {
+        int count = 0;
+        for (int y = Math.max(0, y0); y < Math.min(img.getHeight(), y1); y++) {
+            for (int x = Math.max(0, x0); x < Math.min(img.getWidth(), x1); x++) {
+                int abgr = img.getPixelRGBA(x, y);
+                int r = abgr & 0xFF;
+                int g = (abgr >> 8) & 0xFF;
+                int b = (abgr >> 16) & 0xFF;
+                // 0x90000000 pill over sky or white clouds sits around <= 145 gray; reject raw blue sky and white clouds
+                if (r < 145 && g < 145 && b < 155) {
                     count++;
                 }
             }
