@@ -306,6 +306,7 @@ public final class SplitSessionManager {
         }
         syncControlifyMultiplayerState();
         recomputeLayout();
+        dev.tandemcraft.render.SplitRenderOrchestrator.get().restorePrimaryFullViewport(Minecraft.getInstance());
     }
 
     public @Nullable WorldConnectionTarget activeTarget() {

@@ -141,6 +141,7 @@ public final class IntegrationTestRunner {
     private boolean p3TestP1PausedAfterP2Back;
     private boolean p3TestP3PausedAfterP2Back;
     private boolean preConfigMenuModeOffOnTitle;
+    private boolean titleScreenRestoredFullWidth;
     private int dhPassesBeforeLeave;
     private boolean dhWorldAliveBeforeLeave;
     private boolean dhP2DistinctMeta;
@@ -1173,6 +1174,7 @@ public final class IntegrationTestRunner {
                     if (mc.level != null) {
                         mc.level.disconnect();
                         mc.disconnect();
+                        mc.setScreen(new TitleScreen());
                     }
                 } else if ((mc.level == null && mc.getSingleplayerServer() == null && mc.screen instanceof TitleScreen && phaseTicks >= 5) || phaseTicks >= 100) {
                     transitionTo(Phase.TEST_12_PRECONFIG_ON_TITLE);
@@ -1180,6 +1182,10 @@ public final class IntegrationTestRunner {
             }
             case TEST_12_PRECONFIG_ON_TITLE -> {
                 if (phaseTicks == 1) {
+                    // Regression check: returning to TitleScreen after split-screen must restore full-window GUI dimensions.
+                    titleScreenRestoredFullWidth = mc.screen instanceof TitleScreen
+                            && mc.screen.width == mc.getWindow().getGuiScaledWidth()
+                            && mc.screen.height == mc.getWindow().getGuiScaledHeight();
                     InputDevice.ControlifyController virtP2 = ControlifyBridge.registerVirtualController(VIRT_P2_UID, "Virtual Gamepad P2");
                     InputDevice.ControlifyController virtP3 = ControlifyBridge.registerVirtualController(VIRT_P3_UID, "Virtual Gamepad P3");
                     p2Slot = SplitSessionManager.get().addSecondaryPlayer("Player2", virtP2).orElse(null);
@@ -1234,7 +1240,8 @@ public final class IntegrationTestRunner {
                     double p3Dist = Math.hypot(p3Slot.context().player().getX() - p3StartX, p3Slot.context().player().getZ() - p3StartZ);
                     float p3Yaw = Math.abs(p3Slot.context().player().getYRot() - p3StartYaw);
 
-                    boolean ok = preConfigMenuModeOffOnTitle
+                    boolean ok = titleScreenRestoredFullWidth
+                            && preConfigMenuModeOffOnTitle
                             && multiplayerEngaged
                             && primaryKbOnly
                             && p1PlainKb
@@ -1244,8 +1251,8 @@ public final class IntegrationTestRunner {
                     recordResult(
                             "12_title_screen_pre_config_world_join_isolation",
                             ok,
-                            String.format("menuOffOnTitle=%s, mpEngaged=%s, p1KbOnly=%s, p1PlainKb=%s, p1=(%.3f,%.2f), p2=(%.3f,%.2f), p3=(%.3f,%.2f)",
-                                    preConfigMenuModeOffOnTitle, multiplayerEngaged, primaryKbOnly, p1PlainKb,
+                            String.format("titleFullW=%s, menuOffOnTitle=%s, mpEngaged=%s, p1KbOnly=%s, p1PlainKb=%s, p1=(%.3f,%.2f), p2=(%.3f,%.2f), p3=(%.3f,%.2f)",
+                                    titleScreenRestoredFullWidth, preConfigMenuModeOffOnTitle, multiplayerEngaged, primaryKbOnly, p1PlainKb,
                                     p1Dist, p1Yaw, p2Dist, p2Yaw, p3Dist, p3Yaw)
                     );
                     boolean dhExtPresent = RendererRegistry.get().extensions().stream()

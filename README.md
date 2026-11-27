@@ -49,5 +49,9 @@ To run the automated in-Minecraft integration test suites (runs silently in a hi
 To launch the interactive dev client (with Sodium 0.8.13 + Controlify loaded):
 
 ```powershell
+# Without Distant Horizons
 .\gradlew.bat :1.21.1-neoforge:runClient
+
+# With Distant Horizons 3.3.3
+.\gradlew.bat :1.21.1-neoforge:runClientDH
 ```

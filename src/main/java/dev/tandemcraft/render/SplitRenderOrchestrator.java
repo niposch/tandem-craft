@@ -84,6 +84,33 @@ public final class SplitRenderOrchestrator {
     }
 
     /**
+     * Restores Primary's {@link net.minecraft.client.renderer.GameRenderer}, OpenGL viewport,
+     * and any open {@link net.minecraft.client.gui.screens.Screen} back to full-window dimensions
+     * whenever split-screen ends (disconnecting to TitleScreen or hot-leaving down to 1 player).
+     */
+    public void restorePrimaryFullViewport(Minecraft minecraft) {
+        if (minecraft == null || minecraft.getWindow() == null) {
+            return;
+        }
+        int fullW = minecraft.getWindow().getWidth();
+        int fullH = minecraft.getWindow().getHeight();
+        if (lastPrimaryGameRendererWidth != -1
+                && (lastPrimaryGameRendererWidth != fullW || lastPrimaryGameRendererHeight != fullH)) {
+            minecraft.gameRenderer.resize(fullW, fullH);
+            RenderSystem.viewport(0, 0, fullW, fullH);
+            lastPrimaryGameRendererWidth = -1;
+            lastPrimaryGameRendererHeight = -1;
+        }
+        if (minecraft.screen != null) {
+            int fullGuiW = minecraft.getWindow().getGuiScaledWidth();
+            int fullGuiH = minecraft.getWindow().getGuiScaledHeight();
+            if (minecraft.screen.width != fullGuiW || minecraft.screen.height != fullGuiH) {
+                minecraft.screen.resize(minecraft, fullGuiW, fullGuiH);
+            }
+        }
+    }
+
+    /**
      * Renders all active split-screen player viewports and composites them onto the main framebuffer.
      *
      * @return true if split-screen rendering handled this frame; false to let vanilla render normally.
@@ -91,14 +118,7 @@ public final class SplitRenderOrchestrator {
     public boolean renderSplitFrame(Minecraft minecraft, DeltaTracker deltaTracker, boolean renderLevel) {
         SplitSessionManager sessionManager = SplitSessionManager.get();
         if (!sessionManager.isSplitScreenActive()) {
-            int fullW = minecraft.getWindow().getWidth();
-            int fullH = minecraft.getWindow().getHeight();
-            if (lastPrimaryGameRendererWidth != -1
-                    && (lastPrimaryGameRendererWidth != fullW || lastPrimaryGameRendererHeight != fullH)) {
-                minecraft.gameRenderer.resize(fullW, fullH);
-                lastPrimaryGameRendererWidth = -1;
-                lastPrimaryGameRendererHeight = -1;
-            }
+            restorePrimaryFullViewport(minecraft);
             return false;
         }
 

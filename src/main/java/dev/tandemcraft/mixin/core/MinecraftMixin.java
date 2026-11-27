@@ -83,10 +83,15 @@ public abstract class MinecraftMixin {
     @Inject(method = "setScreen", at = @At("HEAD"))
     private void tandem$pushPrimaryViewportForSetScreen(@Nullable Screen screen, CallbackInfo ci) {
         Minecraft self = (Minecraft) (Object) this;
+        boolean isFullWindowMenu = screen instanceof net.minecraft.client.gui.screens.TitleScreen
+                || screen instanceof net.minecraft.client.gui.screens.GenericMessageScreen
+                || screen instanceof net.minecraft.client.gui.screens.DisconnectedScreen;
         if (screen != null
+                && !isFullWindowMenu
                 && !ContextManager.isInSecondaryContext()
                 && ViewportOverride.current() == null
-                && SplitSessionManager.get().isSplitScreenActive()) {
+                && SplitSessionManager.get().isSplitScreenActive()
+                && SplitSessionManager.get().activeTarget() != null) {
             PlayerSlot primary = SplitSessionManager.get().primarySlot();
             if (primary.viewportRect() != null && self.getWindow() != null) {
                 double baseScale = self.getWindow().getGuiScale();

@@ -91,6 +91,10 @@ modstitch {
                         systemProperty("tandemcraft.integrationTest", "true")
                     }
                     if (prop("deps.distantHorizons") != null) {
+                        create("clientDH") {
+                            client()
+                            gameDirectory.set(layout.projectDirectory.dir("run-dh"))
+                        }
                         create("integrationTestDH") {
                             client()
                             gameDirectory.set(layout.projectDirectory.dir("run-test-dh"))
@@ -218,6 +222,16 @@ dependencies {
         }
         dependencies.add(dhRuntime.name, "maven.modrinth:distanthorizons:$dhVer")
         compileOnly("maven.modrinth:distanthorizons:$dhVer")
+
+        val syncDevDHMods = tasks.register<Sync>("syncDevDHMods") {
+            configurations.findByName("sodiumOuter")?.let { from(it) }
+            from(dhRuntime)
+            into(layout.projectDirectory.dir("run-dh/mods"))
+        }
+
+        tasks.matching { it.name == "runClientDH" || it.name == "prepareClientDHRun" }.configureEach {
+            dependsOn(syncDevDHMods)
+        }
 
         val syncIntegrationTestDHMods = tasks.register<Sync>("syncIntegrationTestDHMods") {
             configurations.findByName("sodiumOuter")?.let { from(it) }
