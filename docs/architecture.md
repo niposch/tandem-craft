@@ -95,7 +95,7 @@ Designed around three clean extension points:
 - **`InputRouter`**:
   - Enforces Controlify's two-phase managed multiplayer invariant (`isManagedInWorld()`, active whenever `slots.size() > 1 && mc.level != null`) every tick so Controlify's single-player auto-switcher never runs in-world (even when players are pre-configured on the Title Screen before joining a world).
   - Routes GLFW keyboard/mouse events strictly to the slot owning `KeyboardMouseDevice`, and enforces plain `KeyboardInput` + an explicit `KEYBOARD_MOUSE` Controlify scope (`pushSession(null)`) for KB+M slots.
-  - Dispatches controller ticks (`tickSession`) and per-frame smooth look (`processControllerLook`) symmetrically for **all** controller-bound slots (`P1–P4`) exclusively inside each slot's `ContextManager` scope.
+  - Dispatches controller ticks (`tickSession`) and per-frame smooth look + virtual mouse cursor interpolation (`processControllerLook` -> `processSessionLook`, with split-pane `ViewportOverride` enabled whenever the slot has an open `Screen`) symmetrically for **all** controller-bound slots (`P1–P4`) exclusively inside each slot's `ContextManager` scope.
   - Polls unclaimed Controlify controllers each tick for the **Drop-In Quick Join** trigger (e.g., pressing `START` / `+` / `Options` while in-world).
 - **NeoForge Custom Payload Context Isolation (`ClientPayloadContextMixin`)**:
   - Wraps NeoForge `ClientPayloadContext.enqueueWork(...)` tasks for secondary connections inside `ContextManager.push(slot, false)`, ensuring `ClientboundCustomSetTimePayload` (world day/night time sync), chunk auxiliary lighting, data attachments, and modded NeoForge payloads apply to the owning player's `ClientLevel`/`LocalPlayer`.

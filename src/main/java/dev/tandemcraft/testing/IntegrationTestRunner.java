@@ -610,7 +610,8 @@ public final class IntegrationTestRunner {
                 }
 
                 boolean p1Unchanged = p1StillGrabbed && Math.abs(p1X - 222.0) < 0.01 && Math.abs(p1Y - 188.0) < 0.01;
-                boolean p2Isolated = (Math.abs(p2X - 222.0) > 1.0 || Math.abs(p2Y - 188.0) > 1.0) && !p2Grabbed;
+                boolean p2MovedSmoothlyRight = p2X > 345.0; // started at ~319 (center of 638w split pane), pushed right for 3 ticks
+                boolean p2Isolated = p2MovedSmoothlyRight && (Math.abs(p2X - 222.0) > 1.0 || Math.abs(p2Y - 188.0) > 1.0) && !p2Grabbed;
                 boolean p2HasInv = p2Slot.context().screen() instanceof InventoryScreen;
                 boolean distinctToasts = mc.getToasts() != p2Slot.context().toast();
                 boolean primaryKbOnly = ControlifyBridge.isPrimaryInKeyboardMouseMode();

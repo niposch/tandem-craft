@@ -186,6 +186,14 @@ Every significant product, scope, and architectural decision in **Tandem Craft**
   2. **Per-Slot `ClientApi.cameraSpeedRollingAverage` Isolation (`DistantHorizonsBridge`):** Save/restore `RollingAverage`'s internal buffer/index/size/sum/count per slot alongside `lastCameraPosForSpeedCheck`/`msSinceLastSpeedCheck`, and seed newly created secondary slots with their live player position and current timestamp on first render.
 - **Rationale:** `RenderUtil.getNearClipPlaneDistanceInBlocks(float)` divides `renderDistance * overdraw` by `sqrt(1 + tan^2(fov/2) * (aspect^2 + 1))`, and `GlDhVanillaFadeShader` computes `uStartFadeBlockDistance = (nearClip + 16) * 1.5` tuned for a ~16:9 viewport. In 2P vertical split (`8:9`, aspect `0.89`), halving the aspect ratio inflated `nearClip` by +27% (`99.1 -> 126.1` blocks at RD 12), pushing `uStartFadeBlockDistance` to `213.2` blocks—beyond Minecraft's `192`-block render distance—so `vanilla_fade.frag`'s `smoothstep` stayed at `0.0` and vanilla chunks hard-popped into DH LODs instead of smoothly fading. Isolating `cameraSpeedRollingAverage` also prevents a secondary player's initial spawn or one player's fast flight from distorting the other player's `reduceOverdrawWithFastMovement` fade distance.
 
+## D-026 — Per-Frame Virtual Mouse Cursor Interpolation in Managed Split-Screen
+- **Origin:** `[User Decision]` (controller inventory cursor must move smoothly without lag) + `[Agent Decision]` (Controlify fork + `InputRouter` per-frame dispatch)
+- **Date:** 2026-11-27
+- **Decision:**
+  1. **Controlify Fork:** Suppress `mixins/feature/virtualmouse/MinecraftMixin.onUpdateMouse` when `multiplayer().isMultiplayerMode()` is active, remove the 20-TPS `virtualMouseHandler.updateMouse()` call from `Controlify.tickSessionController(...)`, clamp `delta` in `VirtualMouseHandler.updateMouse()` to `[0, 1]`, and invoke `session.virtualMouseHandler().updateMouse()` every render frame inside `ControlifyMultiplayerImpl.processSessionLook(...)` when `Minecraft.getInstance().screen != null`.
+  2. **Tandem Craft (`InputRouter.processControllerLook`):** Push `ContextManager.push(slot, hasScreen)` so per-frame `VirtualMouseHandler.updateMouse()` → `MouseHandler.onMove(...)` → `Screen.mouseMoved(...)` evaluates against the slot's split-pane viewport dimensions.
+- **Rationale:** Previously, secondary slots only ran `VirtualMouseHandler.updateMouse()` once per client tick (20 FPS) while interpolating with `getRealtimeDeltaTicks()` (~0.16 at 120 FPS), causing both 20-FPS cursor stutter and 6×+ exponential lag at high frame rates. Running `updateMouse()` symmetrically for every controller-bound slot (`P1–P4`) on every render frame restores full-frame-rate cursor smoothness identical to single-player Controlify.
+
 
 
 

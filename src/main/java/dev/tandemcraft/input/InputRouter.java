@@ -84,14 +84,16 @@ public final class InputRouter {
     }
 
     /**
-     * Applies per-frame smooth camera look (right stick / gyro / touchpad) for ALL
-     * controller-bound player slots (P1..P4) when managed split-screen is active.
+     * Applies per-frame smooth camera look (right stick / gyro / touchpad) and per-frame
+     * virtual mouse cursor interpolation for ALL controller-bound player slots (P1..P4)
+     * when managed split-screen is active.
      */
     public void processControllerLook(float deltaTicks) {
         SplitSessionManager manager = SplitSessionManager.get();
         if (!manager.isManagedInWorld()) {
             return;
         }
+        Minecraft mc = Minecraft.getInstance();
         for (PlayerSlot slot : manager.slots()) {
             if (!slot.isPrimary() && slot.connectionState() != ConnectionState.CONNECTED) {
                 continue;
@@ -104,10 +106,11 @@ public final class InputRouter {
                 continue;
             }
 
-            try (ContextManager.Scope ignored = ContextManager.push(slot, false)) {
+            boolean hasScreen = slot.isPrimary() ? mc.screen != null : slot.context().screen() != null;
+            try (ContextManager.Scope ignored = ContextManager.push(slot, hasScreen)) {
                 ControlifyBridge.processSessionLook(controlifySession, deltaTicks);
             } catch (Throwable t) {
-                LOGGER.error("Error processing look input for slot {}", slot.playerNumber(), t);
+                LOGGER.error("Error processing look/cursor input for slot {}", slot.playerNumber(), t);
             }
         }
     }
