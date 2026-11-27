@@ -8,6 +8,7 @@ import dev.tandemcraft.mixin.accessor.ServerConnectionListenerAccessor;
 import dev.tandemcraft.network.SessionConnector;
 import dev.tandemcraft.network.WorldConnectionTarget;
 import dev.tandemcraft.render.SplitRenderOrchestrator;
+import dev.tandemcraft.render.backend.RendererRegistry;
 import dev.tandemcraft.session.ConnectionState;
 import dev.tandemcraft.session.PlayerSlot;
 import dev.tandemcraft.session.SplitSessionManager;
@@ -286,7 +287,14 @@ public abstract class MinecraftMixin {
 
     @Inject(method = "updateLevelInEngines", at = @At("TAIL"))
     private void tandem$onPrimaryLevelLoaded(@Nullable ClientLevel level, CallbackInfo ci) {
-        if (ContextManager.isInSecondaryContext() || level == null) {
+        if (ContextManager.isInSecondaryContext()) {
+            PlayerSlot secondary = ContextManager.currentSlot();
+            if (secondary != null) {
+                RendererRegistry.get().notifyExtensionsLevelChanged(secondary, level);
+            }
+            return;
+        }
+        if (level == null) {
             return;
         }
 
@@ -313,6 +321,13 @@ public abstract class MinecraftMixin {
     @Inject(method = "resizeDisplay", at = @At("TAIL"))
     private void tandem$onResizeDisplay(CallbackInfo ci) {
         SplitSessionManager.get().recomputeLayout();
+    }
+
+    @Inject(method = "stop", at = @At("HEAD"))
+    private void tandem$logUnexpectedStop(CallbackInfo ci) {
+        if (IntegrationTestMode.isEnabled() && !IntegrationTestRunner.get().isFinished()) {
+            TandemCraft.LOGGER.warn("Minecraft.stop() invoked before integration tests finished!", new Throwable("stop() stacktrace"));
+        }
     }
 
     @Inject(

@@ -114,6 +114,8 @@ public final class IntegrationTestRunner {
         TEST_12_PRECONFIG_ON_TITLE,
         TEST_12_PRECONFIG_WAIT_WORLD,
         TEST_12_PRECONFIG_ISOLATION_VERIFY,
+        TEST_13_DISTANT_HORIZONS_VERIFY,
+        TEST_13_DISTANT_HORIZONS_POST_LEAVE,
         DISCONNECT_WORLD,
         WAIT_DISCONNECT_AND_EXIT,
         FINISHED
@@ -139,6 +141,12 @@ public final class IntegrationTestRunner {
     private boolean p3TestP1PausedAfterP2Back;
     private boolean p3TestP3PausedAfterP2Back;
     private boolean preConfigMenuModeOffOnTitle;
+    private int dhPassesBeforeLeave;
+    private boolean dhWorldAliveBeforeLeave;
+    private boolean dhP2DistinctMeta;
+    private boolean dhP3DistinctMeta;
+    private boolean dhP2MetaSized;
+    private boolean dhP3MetaSized;
     private int layoutCycleIndex = 0;
     private static final SplitLayoutMode[] LAYOUTS_TO_TEST = {
             SplitLayoutMode.AUTO,
@@ -154,7 +162,11 @@ public final class IntegrationTestRunner {
     }
 
     public boolean shouldExitWithFailure() {
-        return exitWithFailure;
+        return exitWithFailure || phase != Phase.FINISHED;
+    }
+
+    public boolean isFinished() {
+        return phase == Phase.FINISHED;
     }
 
     public void onClientTick(Minecraft mc) {
@@ -182,6 +194,12 @@ public final class IntegrationTestRunner {
     private void tickStateMachine(Minecraft mc) {
         switch (phase) {
             case WAIT_TITLE_SCREEN -> {
+                if (mc.getOverlay() == null && mc.screen != null && !(mc.screen instanceof TitleScreen) && phaseTicks >= 10) {
+                    LOGGER.info("[IntegrationTest] Dismissing startup/onboarding screen {} to reach TitleScreen", mc.screen.getClass().getName());
+                    mc.setScreen(new TitleScreen());
+                    phaseTicks = 0;
+                    return;
+                }
                 if (mc.getOverlay() == null && mc.screen instanceof TitleScreen && phaseTicks >= 5) {
                     LOGGER.info("=== STARTING TANDEM CRAFT AUTOMATED INTEGRATION TEST SUITE ===");
                     deleteWorldDirIfExists(mc);
@@ -898,6 +916,17 @@ public final class IntegrationTestRunner {
             // --- TEST 09c: 3-player cross-controller + Esc/B menu isolation ---
             case TEST_09C_3P_CROSS_ISOLATION_SETUP -> {
                 if (phaseTicks == 1) {
+                    // Separate players on the server so player-to-player collision cannot bump idle players.
+                    IntegratedServer server = mc.getSingleplayerServer();
+                    if (server != null) {
+                        server.execute(() -> {
+                            var list = server.getPlayerList().getPlayers();
+                            for (int i = 0; i < list.size(); i++) {
+                                var sp = list.get(i);
+                                sp.teleportTo(i * 12.0, -60.0, 0.0);
+                            }
+                        });
+                    }
                     // Open PauseScreen on P1 AND PauseScreen on P3 while P2 is in-world
                     mc.setScreen(new PauseScreen(true));
                     try (ContextManager.Scope ignored = ContextManager.push(p3Slot, true)) {
@@ -908,7 +937,7 @@ public final class IntegrationTestRunner {
                     p3Slot.context().player().setDeltaMovement(0, p3Slot.context().player().getDeltaMovement().y, 0);
                     pushVirt(VIRT_P2_UID, Set.of(), Map.of());
                     pushVirt(VIRT_P3_UID, Set.of(), Map.of());
-                } else if (phaseTicks >= 4) {
+                } else if (phaseTicks >= 8) {
                     p1StartX = mc.player.getX();
                     p1StartZ = mc.player.getZ();
                     p1StartYaw = mc.player.getYRot();
@@ -1219,13 +1248,91 @@ public final class IntegrationTestRunner {
                                     preConfigMenuModeOffOnTitle, multiplayerEngaged, primaryKbOnly, p1PlainKb,
                                     p1Dist, p1Yaw, p2Dist, p2Yaw, p3Dist, p3Yaw)
                     );
+                    boolean dhExtPresent = RendererRegistry.get().extensions().stream()
+                            .anyMatch(ext -> "distant_horizons".equals(ext.id()));
+                    boolean dhRequired = Boolean.getBoolean("tandemcraft.integrationTest.dh");
+                    if (dhExtPresent || dhRequired) {
+                        transitionTo(Phase.TEST_13_DISTANT_HORIZONS_VERIFY);
+                    } else {
+                        while (SplitSessionManager.get().playerCount() > 1) {
+                            SplitSessionManager.get().removeSecondaryPlayer(SplitSessionManager.get().playerCount() - 1);
+                        }
+                        p2Slot = null;
+                        p3Slot = null;
+                        transitionTo(Phase.DISCONNECT_WORLD);
+                    }
+                }
+            }
+
+            // --- TEST 13: Optional Distant Horizons 3.x split-screen isolation & survival ---
+            case TEST_13_DISTANT_HORIZONS_VERIFY -> {
+                if (phaseTicks < 10) return;
+                boolean dhExtRegistered = RendererRegistry.get().extensions().stream()
+                        .anyMatch(ext -> "distant_horizons".equals(ext.id()));
+                if (!dhExtRegistered) {
+                    recordResult("13_distant_horizons_split_screen_isolation", false,
+                            "DistantHorizonsExtension was not registered despite tandemcraft.integrationTest.dh=true");
                     while (SplitSessionManager.get().playerCount() > 1) {
                         SplitSessionManager.get().removeSecondaryPlayer(SplitSessionManager.get().playerCount() - 1);
                     }
                     p2Slot = null;
                     p3Slot = null;
                     transitionTo(Phase.DISCONNECT_WORLD);
+                    return;
                 }
+
+                // Query DistantHorizonsBridge reflectively so IntegrationTestRunner never hard-links DH classes.
+                dhPassesBeforeLeave = invokeDhInt("isolatedRenderPasses");
+                dhWorldAliveBeforeLeave = invokeDhBool("hasActiveDhWorld");
+                dhP2DistinctMeta = p2Slot != null && invokeDhBoolInt("isSecondaryMetaStateDistinctFromPrimary", p2Slot.slotIndex());
+                dhP3DistinctMeta = p3Slot != null && invokeDhBoolInt("isSecondaryMetaStateDistinctFromPrimary", p3Slot.slotIndex());
+                dhP2MetaSized = p2Slot != null && p2Slot.viewportRect() != null
+                        && invokeDhBoolIntIntInt("isSecondaryMetaSizedFor",
+                                p2Slot.slotIndex(), p2Slot.viewportRect().width(), p2Slot.viewportRect().height());
+                dhP3MetaSized = p3Slot != null && p3Slot.viewportRect() != null
+                        && invokeDhBoolIntIntInt("isSecondaryMetaSizedFor",
+                                p3Slot.slotIndex(), p3Slot.viewportRect().width(), p3Slot.viewportRect().height());
+
+                // Verify secondary ClientApi.onClientOnlyDisconnected() (e.g. remote server kick/close on P2)
+                // is intercepted by DistantHorizonsClientApiMixin and never closes Primary's active DH world.
+                if (p2Slot != null) {
+                    try (ContextManager.Scope ignored = ContextManager.push(p2Slot, false)) {
+                        invokeDhVoid("simulateSecondaryClientApiDisconnect");
+                    }
+                }
+
+                while (SplitSessionManager.get().playerCount() > 1) {
+                    SplitSessionManager.get().removeSecondaryPlayer(SplitSessionManager.get().playerCount() - 1);
+                }
+                p2Slot = null;
+                p3Slot = null;
+                transitionTo(Phase.TEST_13_DISTANT_HORIZONS_POST_LEAVE);
+            }
+            case TEST_13_DISTANT_HORIZONS_POST_LEAVE -> {
+                if (phaseTicks < 10) return;
+                boolean dhWorldAliveAfterLeave = invokeDhBool("hasActiveDhWorld");
+                int remainingSecondaryStates = invokeDhInt("trackedSecondaryStateCount");
+                int guardedDisconnects = dev.tandemcraft.render.extension.distanthorizons.DistantHorizonsExtension.guardedSecondaryDisconnects();
+                int renderErrors = SplitRenderOrchestrator.get().renderErrorCount();
+                boolean ok = dhWorldAliveBeforeLeave
+                        && dhPassesBeforeLeave > 0
+                        && dhP2DistinctMeta
+                        && dhP3DistinctMeta
+                        && dhP2MetaSized
+                        && dhP3MetaSized
+                        && dhWorldAliveAfterLeave
+                        && remainingSecondaryStates == 0
+                        && guardedDisconnects >= 1
+                        && renderErrors == 0;
+                recordResult(
+                        "13_distant_horizons_split_screen_isolation",
+                        ok,
+                        String.format("dhWorldBefore=%s, passes=%d, distinctMeta=(%s,%s), metaSized=(%s,%s), dhWorldAfterLeave=%s, remainingStates=%d, guardedDisconnects=%d, renderErrors=%d",
+                                dhWorldAliveBeforeLeave, dhPassesBeforeLeave, dhP2DistinctMeta, dhP3DistinctMeta,
+                                dhP2MetaSized, dhP3MetaSized, dhWorldAliveAfterLeave, remainingSecondaryStates,
+                                guardedDisconnects, renderErrors)
+                );
+                transitionTo(Phase.DISCONNECT_WORLD);
             }
 
             case DISCONNECT_WORLD -> {
@@ -1281,6 +1388,50 @@ public final class IntegrationTestRunner {
             return m.invoke(levelRenderer);
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    private static void invokeDhVoid(String methodName) {
+        try {
+            Class<?> cls = Class.forName("dev.tandemcraft.render.extension.distanthorizons.DistantHorizonsBridge");
+            cls.getMethod(methodName).invoke(null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static int invokeDhInt(String methodName) {
+        try {
+            Class<?> cls = Class.forName("dev.tandemcraft.render.extension.distanthorizons.DistantHorizonsBridge");
+            return (int) cls.getMethod(methodName).invoke(null);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    private static boolean invokeDhBool(String methodName) {
+        try {
+            Class<?> cls = Class.forName("dev.tandemcraft.render.extension.distanthorizons.DistantHorizonsBridge");
+            return (boolean) cls.getMethod(methodName).invoke(null);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean invokeDhBoolInt(String methodName, int arg) {
+        try {
+            Class<?> cls = Class.forName("dev.tandemcraft.render.extension.distanthorizons.DistantHorizonsBridge");
+            return (boolean) cls.getMethod(methodName, int.class).invoke(null, arg);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean invokeDhBoolIntIntInt(String methodName, int a, int b, int c) {
+        try {
+            Class<?> cls = Class.forName("dev.tandemcraft.render.extension.distanthorizons.DistantHorizonsBridge");
+            return (boolean) cls.getMethod(methodName, int.class, int.class, int.class).invoke(null, a, b, c);
+        } catch (Throwable t) {
+            return false;
         }
     }
 

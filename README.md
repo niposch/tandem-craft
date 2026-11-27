@@ -1,8 +1,8 @@
 # Tandem Craft
 
-**Tandem Craft** is a single-JVM, multi-player split-screen mod for Minecraft Java Edition, designed for high performance with modern rendering mods (**Sodium**, and planned **Distant Horizons**), flexible inputs (**Controlify** multi-controller + planned multi-keyboard/mouse), smooth drop-in/drop-out UX, and support for both **singleplayer** and **multiplayer servers**.
+**Tandem Craft** is a single-JVM, multi-player split-screen mod for Minecraft Java Edition, designed for high performance with modern rendering mods (**Sodium** and optional **Distant Horizons**), flexible inputs (**Controlify** multi-controller + planned multi-keyboard/mouse), smooth drop-in/drop-out UX, and support for both **singleplayer** and **multiplayer servers**.
 
-- **Primary Target (Milestone 1):** Minecraft `1.21.1` on **NeoForge** (`21.1.x`) with **Sodium `0.8.13`** and a multiplayer-enabled **Controlify** fork.
+- **Primary Target:** Minecraft `1.21.1` on **NeoForge** (`21.1.x`) with **Sodium `0.8.13`**, optional **Distant Horizons `3.3.3`**, and a multiplayer-enabled **Controlify** fork.
 - **Portability:** Structured from Day 1 with **Stonecutter + Modstitch** for future Fabric and multi-version Minecraft support.
 
 ## Documentation
@@ -36,10 +36,14 @@ $env:JAVA_HOME = "C:\Program Files\Java\jdk-25.0.2"
 .\gradlew.bat :1.21.1-neoforge:build
 ```
 
-To run the automated in-Minecraft integration test suite (runs silently in a hidden, unfocused, muted window without disrupting your desktop):
+To run the automated in-Minecraft integration test suites (runs silently in a hidden, unfocused, muted window without disrupting your desktop):
 
 ```powershell
+# Standard suite (without Distant Horizons — verifies optionality)
 .\gradlew.bat :1.21.1-neoforge:runIntegrationTest
+
+# Distant Horizons suite (with Distant Horizons 3.3.3 loaded)
+.\gradlew.bat :1.21.1-neoforge:runIntegrationTestDH
 ```
 
 To launch the interactive dev client (with Sodium 0.8.13 + Controlify loaded):

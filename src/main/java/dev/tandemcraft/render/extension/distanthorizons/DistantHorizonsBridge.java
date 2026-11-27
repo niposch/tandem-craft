@@ -1,0 +1,859 @@
+package dev.tandemcraft.render.extension.distanthorizons;
+
+import com.seibel.distanthorizons.api.interfaces.override.rendering.IDhApiFramebuffer;
+import com.seibel.distanthorizons.core.api.internal.ClientApi;
+import com.seibel.distanthorizons.core.api.internal.SharedApi;
+import com.seibel.distanthorizons.core.dependencyInjection.SingletonInjector;
+import com.seibel.distanthorizons.core.level.ClientLevelModule;
+import com.seibel.distanthorizons.core.level.DhClientLevel;
+import com.seibel.distanthorizons.core.level.DhClientServerLevel;
+import com.seibel.distanthorizons.core.level.IDhClientLevel;
+import com.seibel.distanthorizons.core.pos.blockPos.DhBlockPos2D;
+import com.seibel.distanthorizons.core.render.RenderBufferHandler;
+import com.seibel.distanthorizons.core.util.math.DhMat4f;
+import com.seibel.distanthorizons.core.util.math.DhVec3d;
+import com.seibel.distanthorizons.core.world.AbstractDhWorld;
+import com.seibel.distanthorizons.core.world.IDhClientWorld;
+import com.seibel.distanthorizons.core.wrapperInterfaces.minecraft.IMinecraftClientWrapper;
+import com.seibel.distanthorizons.core.wrapperInterfaces.render.renderPass.IDhAntiAliasRenderer;
+import com.seibel.distanthorizons.core.wrapperInterfaces.render.renderPass.IDhFarFadeRenderer;
+import com.seibel.distanthorizons.core.wrapperInterfaces.render.renderPass.IDhFogRenderer;
+import com.seibel.distanthorizons.core.wrapperInterfaces.render.renderPass.IDhMetaRenderer;
+import com.seibel.distanthorizons.core.wrapperInterfaces.render.renderPass.IDhSsaoRenderer;
+import com.seibel.distanthorizons.core.wrapperInterfaces.render.renderPass.IDhVanillaFadeRenderer;
+import com.seibel.distanthorizons.core.wrapperInterfaces.world.IClientLevelWrapper;
+import dev.tandemcraft.context.ContextManager;
+import dev.tandemcraft.session.PlayerSlot;
+import dev.tandemcraft.session.SplitSessionManager;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.Level;
+import org.jetbrains.annotations.Nullable;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL30;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * Isolated Distant Horizons 3.x runtime bridge.
+ * <p>
+ * Loaded strictly on demand when {@link DistantHorizonsExtension#isAvailable()} is true so
+ * Tandem Craft retains zero hard runtime dependency on Distant Horizons.
+ * <p>
+ * Responsibilities:
+ * <ol>
+ *     <li>Swap DH's OpenGL offscreen FBO/texture sets ({@code GlDhMetaRenderer}, {@code GlDhTaaRenderer},
+ *         {@code GlDhTaaShader}, {@code GlDhSSAORenderer}, {@code GlDhFogRenderer},
+ *         {@code GlDhFarFadeRenderer}, {@code GlVanillaFadeRenderer}) per secondary viewport so
+ *         asymmetric viewports (e.g. 3P split) never reallocate GPU textures every frame and TAA
+ *         never ghosts across players.</li>
+ *     <li>Isolate {@link ClientApi}'s camera speed tracker per viewport so alternating cameras does
+ *         not trigger false high-speed LOD throttling.</li>
+ *     <li>Route {@link ClientLevelModule#clientTick()} cleanly per dimension on DH's background
+ *         {@code ClientTickTimer} thread without racing render-thread context swaps, centering on
+ *         same-dimension player centroids or spinning up a per-slot {@code ClientRenderState}
+ *         (sharing {@code FullDataSourceProviderV2}) when a secondary player travels far away.</li>
+ *     <li>Manage secondary {@link IClientLevelWrapper} registration and cleanup across dimension
+ *         changes and hot-leave without tearing down Player 1's active DH world.</li>
+ * </ol>
+ */
+public final class DistantHorizonsBridge {
+    private static final Logger LOGGER = LoggerFactory.getLogger("TandemCraft/DH");
+
+    private static final double FAR_SPLIT_ACTIVATE_RATIO = 0.60;
+    private static final double FAR_SPLIT_RELEASE_RATIO = 0.45;
+
+    private static final Map<Integer, SlotDhState> SECONDARY_STATES = new ConcurrentHashMap<>();
+    private static final SlotDhState PRIMARY_STASH = new SlotDhState();
+
+    private static volatile @Nullable DhHandles handles;
+    private static volatile boolean handlesResolved = false;
+
+    private static @Nullable SlotDhState activeSwappedSecondary = null;
+    private static @Nullable PlayerSlot activeRenderingSlot = null;
+
+    private static final AtomicInteger ISOLATED_RENDER_PASSES = new AtomicInteger();
+    private static final AtomicInteger CROSS_DIM_LEVELS_LOADED = new AtomicInteger();
+    private static final AtomicInteger FAR_QUADTREES_CREATED = new AtomicInteger();
+
+    private DistantHorizonsBridge() {}
+
+    public static void beforeViewportWorldRender(PlayerSlot slot) {
+        activeRenderingSlot = slot;
+        if (slot.isPrimary()) {
+            return;
+        }
+        DhHandles h = resolveHandles();
+        if (h == null) {
+            return;
+        }
+        SlotDhState secondary = SECONDARY_STATES.computeIfAbsent(slot.slotIndex(), k -> new SlotDhState());
+        try {
+            // Save Primary's live singleton fields and load this secondary slot's dedicated fields.
+            captureInto(h, PRIMARY_STASH);
+            applyFrom(h, secondary);
+            activeSwappedSecondary = secondary;
+            ISOLATED_RENDER_PASSES.incrementAndGet();
+        } catch (Throwable t) {
+            LOGGER.warn("Failed to swap Distant Horizons render state before rendering slot {}", slot.playerNumber(), t);
+        }
+    }
+
+    public static void afterViewportWorldRender(PlayerSlot slot) {
+        try {
+            if (!slot.isPrimary() && activeSwappedSecondary != null) {
+                DhHandles h = handles;
+                if (h != null) {
+                    try {
+                        // Persist updated secondary GPU/TAA/camera state and immediately restore Primary.
+                        captureInto(h, activeSwappedSecondary);
+                        applyFrom(h, PRIMARY_STASH);
+                    } catch (Throwable t) {
+                        LOGGER.warn("Failed to restore Distant Horizons render state after rendering slot {}", slot.playerNumber(), t);
+                    }
+                }
+                activeSwappedSecondary = null;
+            }
+        } finally {
+            activeRenderingSlot = null;
+        }
+    }
+
+    public static void onPlayerLevelChanged(PlayerSlot slot, @Nullable ClientLevel newLevel) {
+        if (slot.isPrimary()) {
+            return;
+        }
+        SlotDhState state = SECONDARY_STATES.computeIfAbsent(slot.slotIndex(), k -> new SlotDhState());
+        state.closeFarRenderState();
+
+        AbstractDhWorld world = SharedApi.getAbstractDhWorld();
+        if (!(world instanceof IDhClientWorld clientWorld)) {
+            state.trackedLevelWrapper = null;
+            return;
+        }
+
+        // Unload previous secondary ClientLevelWrapper (ref-counted by DH; Primary's level stays alive).
+        IClientLevelWrapper prevWrapper = state.trackedLevelWrapper;
+        if (prevWrapper != null && (newLevel == null || prevWrapper.getWrappedMcObject() != newLevel)) {
+            try {
+                clientWorld.unloadLevel(prevWrapper);
+            } catch (Throwable t) {
+                LOGGER.debug("Ignoring DH unloadLevel error for secondary slot {}: {}", slot.playerNumber(), t.getMessage());
+            }
+            state.trackedLevelWrapper = null;
+        }
+
+        if (newLevel != null) {
+            try (ContextManager.Scope ignored = ContextManager.push(slot, false)) {
+                IMinecraftClientWrapper mcClient = SingletonInjector.INSTANCE.get(IMinecraftClientWrapper.class);
+                if (mcClient != null) {
+                    IClientLevelWrapper wrapper = mcClient.getWrappedClientLevel();
+                    if (wrapper != null) {
+                        state.trackedLevelWrapper = wrapper;
+                        var dhLevel = clientWorld.getOrLoadLevel(wrapper);
+                        if (dhLevel instanceof DhClientServerLevel csLevel && !csLevel.isRendering()) {
+                            csLevel.startRenderer();
+                            CROSS_DIM_LEVELS_LOADED.incrementAndGet();
+                            LOGGER.info("Started Distant Horizons renderer for secondary slot {} in dimension {}",
+                                    slot.playerNumber(), newLevel.dimension().location());
+                        } else if (dhLevel instanceof DhClientLevel cLevel && !cLevel.isRendering()) {
+                            cLevel.clientside.startRenderer();
+                            CROSS_DIM_LEVELS_LOADED.incrementAndGet();
+                            LOGGER.info("Started Distant Horizons client renderer for secondary slot {} in dimension {}",
+                                    slot.playerNumber(), newLevel.dimension().location());
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                LOGGER.warn("Failed to register Distant Horizons level for secondary slot {}", slot.playerNumber(), t);
+            }
+        }
+    }
+
+    public static void onPlayerDisposed(PlayerSlot slot) {
+        if (slot.isPrimary()) {
+            return;
+        }
+        SlotDhState state = SECONDARY_STATES.remove(slot.slotIndex());
+        if (state == null) {
+            return;
+        }
+
+        state.closeFarRenderState();
+
+        IClientLevelWrapper prevWrapper = state.trackedLevelWrapper;
+        state.trackedLevelWrapper = null;
+        if (prevWrapper != null) {
+            AbstractDhWorld world = SharedApi.getAbstractDhWorld();
+            if (world instanceof IDhClientWorld clientWorld) {
+                try {
+                    clientWorld.unloadLevel(prevWrapper);
+                } catch (Throwable t) {
+                    LOGGER.debug("Ignoring DH unloadLevel error on dispose for slot {}: {}", slot.playerNumber(), t.getMessage());
+                }
+            }
+        }
+
+        // Free GL framebuffers & textures on the render thread.
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null) {
+            if (mc.isSameThread()) {
+                state.destroyGpuResources();
+            } else {
+                mc.execute(state::destroyGpuResources);
+            }
+        }
+    }
+
+    /**
+     * Called from {@link dev.tandemcraft.mixin.compat.distanthorizons.DistantHorizonsClientLevelModuleMixin}
+     * on DH's background {@code ClientTickTimer} thread.
+     *
+     * @return {@code true} if split-screen handled this tick; {@code false} to let vanilla DH run.
+     */
+    public static boolean handleClientLevelTick(
+            IDhClientLevel dhClientLevel,
+            AtomicReference<ClientLevelModule.ClientRenderState> renderStateRef
+    ) {
+        SplitSessionManager manager = SplitSessionManager.get();
+        if (!manager.isSplitScreenActive()) {
+            return false;
+        }
+
+        ClientLevelModule.ClientRenderState sharedState = renderStateRef.get();
+        if (sharedState == null) {
+            return true;
+        }
+
+        // Handle DH render distance config changes on the shared render state.
+        if (sharedState.viewDiameterInBlocks != ClientLevelModule.ClientRenderState.getViewDiameterInBlocks()) {
+            sharedState.close();
+            renderStateRef.set(null);
+            sharedState = new ClientLevelModule.ClientRenderState(dhClientLevel, dhClientLevel.getFullDataProvider());
+            renderStateRef.set(sharedState);
+        }
+
+        ResourceKey<Level> targetDim = resolveDimensionKey(dhClientLevel);
+        if (targetDim == null) {
+            return false;
+        }
+
+        List<PlayerSlot> slotsInDim = new ArrayList<>();
+        PlayerSlot anchorSlot = null;
+        for (PlayerSlot slot : manager.slots()) {
+            ClientLevel slotLevel = getSlotLevelSafe(slot);
+            LocalPlayer slotPlayer = getSlotPlayerSafe(slot);
+            if (slotLevel == null || slotPlayer == null) continue;
+            if (targetDim.equals(slotLevel.dimension())) {
+                slotsInDim.add(slot);
+                if (slot.isPrimary()) {
+                    anchorSlot = slot;
+                }
+            }
+        }
+
+        if (slotsInDim.isEmpty()) {
+            return true;
+        }
+        if (anchorSlot == null) {
+            anchorSlot = slotsInDim.get(0);
+        }
+
+        LocalPlayer anchorPlayer = getSlotPlayerSafe(anchorSlot);
+        if (anchorPlayer == null) {
+            return true;
+        }
+
+        double anchorX = anchorPlayer.getX();
+        double anchorZ = anchorPlayer.getZ();
+        double viewDiameter = Math.max(256.0, sharedState.viewDiameterInBlocks);
+        double activateDist = viewDiameter * FAR_SPLIT_ACTIVATE_RATIO;
+        double releaseDist = viewDiameter * FAR_SPLIT_RELEASE_RATIO;
+
+        double sumX = anchorX;
+        double sumZ = anchorZ;
+        int nearbyCount = 1;
+
+        for (PlayerSlot slot : slotsInDim) {
+            if (slot == anchorSlot) continue;
+            LocalPlayer p = getSlotPlayerSafe(slot);
+            if (p == null) continue;
+            double dx = p.getX() - anchorX;
+            double dz = p.getZ() - anchorZ;
+            double dist = Math.hypot(dx, dz);
+
+            SlotDhState slotState = SECONDARY_STATES.computeIfAbsent(slot.slotIndex(), k -> new SlotDhState());
+            boolean hasFar = slotState.farRenderState != null && slotState.farRenderStateLevel == dhClientLevel;
+
+            if (!hasFar && dist > activateDist) {
+                // Secondary player walked far outside Primary's LOD ring in the same dimension:
+                // spin up a dedicated LodQuadTree sharing the same FullDataSourceProviderV2.
+                slotState.closeFarRenderState();
+                slotState.farRenderState = new ClientLevelModule.ClientRenderState(dhClientLevel, dhClientLevel.getFullDataProvider());
+                slotState.farRenderStateLevel = dhClientLevel;
+                FAR_QUADTREES_CREATED.incrementAndGet();
+                hasFar = true;
+            } else if (hasFar && dist < releaseDist) {
+                slotState.closeFarRenderState();
+                hasFar = false;
+            }
+
+            if (hasFar) {
+                ClientLevelModule.ClientRenderState farState = slotState.farRenderState;
+                if (farState != null) {
+                    if (farState.viewDiameterInBlocks != ClientLevelModule.ClientRenderState.getViewDiameterInBlocks()) {
+                        farState.close();
+                        farState = new ClientLevelModule.ClientRenderState(dhClientLevel, dhClientLevel.getFullDataProvider());
+                        slotState.farRenderState = farState;
+                    }
+                    farState.quadtree.tryTick(new DhBlockPos2D((int) Math.floor(p.getX()), (int) Math.floor(p.getZ())));
+                }
+            } else {
+                sumX += p.getX();
+                sumZ += p.getZ();
+                nearbyCount++;
+            }
+        }
+
+        int centerX = (int) Math.floor(sumX / nearbyCount);
+        int centerZ = (int) Math.floor(sumZ / nearbyCount);
+        sharedState.quadtree.tryTick(new DhBlockPos2D(centerX, centerZ));
+        return true;
+    }
+
+    /**
+     * Returns a secondary slot's dedicated far-distance {@link RenderBufferHandler} if the currently
+     * rendering secondary player has one active for {@code dhClientLevel}, or {@code null} to use
+     * the level's shared {@link RenderBufferHandler}.
+     */
+    public static @Nullable RenderBufferHandler getActiveSlotOverrideBufferHandler(IDhClientLevel dhClientLevel) {
+        PlayerSlot slot = activeRenderingSlot;
+        if (slot == null || slot.isPrimary()) {
+            return null;
+        }
+        SlotDhState state = SECONDARY_STATES.get(slot.slotIndex());
+        if (state == null) {
+            return null;
+        }
+        ClientLevelModule.ClientRenderState far = state.farRenderState;
+        if (far != null && state.farRenderStateLevel == dhClientLevel) {
+            return far.renderBufferHandler;
+        }
+        return null;
+    }
+
+    // --- Diagnostics for integration tests ---
+
+    public static int isolatedRenderPasses() {
+        return ISOLATED_RENDER_PASSES.get();
+    }
+
+    public static int crossDimensionLevelsLoaded() {
+        return CROSS_DIM_LEVELS_LOADED.get();
+    }
+
+    public static int farQuadtreesCreated() {
+        return FAR_QUADTREES_CREATED.get();
+    }
+
+    public static int trackedSecondaryStateCount() {
+        return SECONDARY_STATES.size();
+    }
+
+    public static boolean hasActiveDhWorld() {
+        return SharedApi.getAbstractDhWorld() != null;
+    }
+
+    public static void simulateSecondaryClientApiDisconnect() {
+        ClientApi.INSTANCE.onClientOnlyDisconnected();
+    }
+
+    public static boolean isSecondaryMetaStateDistinctFromPrimary(int slotIndex) {
+        SlotDhState sec = SECONDARY_STATES.get(slotIndex);
+        DhHandles h = handles;
+        if (sec == null || h == null || !sec.metaInitialized) {
+            return false;
+        }
+        try {
+            Object primaryFb = h.metaFramebuffer != null ? h.metaFramebuffer.get(h.metaRenderer) : null;
+            return sec.metaFramebuffer != null && sec.metaFramebuffer != primaryFb;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isSecondaryMetaSizedFor(int slotIndex, int expectedWidth, int expectedHeight) {
+        SlotDhState sec = SECONDARY_STATES.get(slotIndex);
+        return sec != null && sec.metaInitialized
+                && sec.metaTextureWidth == expectedWidth
+                && sec.metaTextureHeight == expectedHeight;
+    }
+
+    public static void resetDiagnostics() {
+        ISOLATED_RENDER_PASSES.set(0);
+        CROSS_DIM_LEVELS_LOADED.set(0);
+        FAR_QUADTREES_CREATED.set(0);
+    }
+
+    // --- Internals ---
+
+    private static @Nullable ResourceKey<Level> resolveDimensionKey(IDhClientLevel dhClientLevel) {
+        try {
+            IClientLevelWrapper wrapper = dhClientLevel.getClientLevelWrapper();
+            if (wrapper != null && wrapper.getWrappedMcObject() instanceof ClientLevel cl) {
+                return cl.dimension();
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static @Nullable ClientLevel getSlotLevelSafe(PlayerSlot slot) {
+        if (!slot.isPrimary()) {
+            return slot.context().level();
+        }
+        // When Primary is not swapped out, read live mc.level; if secondary is currently swapped in,
+        // ContextManager saved Primary's level in its snapshot, so fall back to slot.context().level().
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && !ContextManager.isInSecondaryContext() && mc.level != null) {
+            return mc.level;
+        }
+        return slot.context().level();
+    }
+
+    private static @Nullable LocalPlayer getSlotPlayerSafe(PlayerSlot slot) {
+        if (!slot.isPrimary()) {
+            return slot.context().player();
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && !ContextManager.isInSecondaryContext() && mc.player != null) {
+            return mc.player;
+        }
+        return slot.context().player();
+    }
+
+    private static @Nullable DhHandles resolveHandles() {
+        if (handlesResolved) {
+            return handles;
+        }
+        handlesResolved = true;
+        try {
+            DhHandles h = new DhHandles();
+            handles = h;
+            return h;
+        } catch (Throwable t) {
+            LOGGER.warn("Could not resolve Distant Horizons OpenGL renderer handles; running with lifecycle guards only", t);
+            handles = null;
+            return null;
+        }
+    }
+
+    private static void captureInto(DhHandles h, SlotDhState dst) throws IllegalAccessException {
+        if (h.metaRenderer != null && h.metaRenderObjectsCreated != null) {
+            dst.metaActiveFramebufferId = h.metaActiveFramebufferId.getInt(h.metaRenderer);
+            dst.metaActiveColorTextureId = h.metaActiveColorTextureId.getInt(h.metaRenderer);
+            dst.metaActiveDepthTextureId = h.metaActiveDepthTextureId.getInt(h.metaRenderer);
+            dst.metaTextureWidth = h.metaTextureWidth.getInt(h.metaRenderer);
+            dst.metaTextureHeight = h.metaTextureHeight.getInt(h.metaRenderer);
+            dst.metaFramebuffer = h.metaFramebuffer.get(h.metaRenderer);
+            dst.metaNullableColorTexture = h.metaNullableColorTexture.get(h.metaRenderer);
+            dst.metaDepthTexture = h.metaDepthTexture.get(h.metaRenderer);
+            dst.metaUsingMcFramebuffer = h.metaUsingMcFramebuffer.getBoolean(h.metaRenderer);
+            dst.metaRenderObjectsCreated = h.metaRenderObjectsCreated.getBoolean(h.metaRenderer);
+            dst.metaInitialized = true;
+        }
+
+        if (h.taaRenderer != null && h.taaFramebufferA != null) {
+            dst.taaWidth = h.taaWidth.getInt(h.taaRenderer);
+            dst.taaHeight = h.taaHeight.getInt(h.taaRenderer);
+            dst.taaFramebufferA = h.taaFramebufferA.getInt(h.taaRenderer);
+            dst.taaFramebufferB = h.taaFramebufferB.getInt(h.taaRenderer);
+            dst.taaColorTextureA = h.taaColorTextureA.getInt(h.taaRenderer);
+            dst.taaColorTextureB = h.taaColorTextureB.getInt(h.taaRenderer);
+            dst.taaTextureAIsHistory = h.taaTextureAIsHistory.getBoolean(h.taaRenderer);
+        }
+
+        if (h.taaShader != null && h.taaShaderPrevMatrix != null && h.taaShaderPrevCameraPos != null) {
+            DhMat4f liveMat = (DhMat4f) h.taaShaderPrevMatrix.get(h.taaShader);
+            if (liveMat != null) dst.taaPrevProjMvm.set(liveMat);
+            DhVec3d livePos = (DhVec3d) h.taaShaderPrevCameraPos.get(h.taaShader);
+            if (livePos != null) dst.taaPrevCameraPos.set(livePos);
+        }
+
+        capturePostPass(h.ssao, dst.ssao);
+        capturePostPass(h.fog, dst.fog);
+        capturePostPass(h.farFade, dst.farFade);
+        capturePostPass(h.vanillaFade, dst.vanillaFade);
+
+        if (h.clientApiLastCameraPos != null && h.clientApiMsSinceSpeedCheck != null) {
+            DhVec3d camPos = (DhVec3d) h.clientApiLastCameraPos.get(ClientApi.INSTANCE);
+            if (camPos != null) dst.lastCameraPosForSpeedCheck.set(camPos);
+            dst.msSinceLastSpeedCheck = h.clientApiMsSinceSpeedCheck.getLong(ClientApi.INSTANCE);
+        }
+    }
+
+    private static void applyFrom(DhHandles h, SlotDhState src) throws IllegalAccessException {
+        if (h.metaRenderer != null && h.metaRenderObjectsCreated != null) {
+            h.metaActiveFramebufferId.setInt(h.metaRenderer, src.metaActiveFramebufferId);
+            h.metaActiveColorTextureId.setInt(h.metaRenderer, src.metaActiveColorTextureId);
+            h.metaActiveDepthTextureId.setInt(h.metaRenderer, src.metaActiveDepthTextureId);
+            h.metaTextureWidth.setInt(h.metaRenderer, src.metaTextureWidth);
+            h.metaTextureHeight.setInt(h.metaRenderer, src.metaTextureHeight);
+            h.metaFramebuffer.set(h.metaRenderer, src.metaFramebuffer);
+            h.metaNullableColorTexture.set(h.metaRenderer, src.metaNullableColorTexture);
+            h.metaDepthTexture.set(h.metaRenderer, src.metaDepthTexture);
+            h.metaUsingMcFramebuffer.setBoolean(h.metaRenderer, src.metaUsingMcFramebuffer);
+            h.metaRenderObjectsCreated.setBoolean(h.metaRenderer, src.metaRenderObjectsCreated);
+        }
+
+        if (h.taaRenderer != null && h.taaFramebufferA != null) {
+            h.taaWidth.setInt(h.taaRenderer, src.taaWidth);
+            h.taaHeight.setInt(h.taaRenderer, src.taaHeight);
+            h.taaFramebufferA.setInt(h.taaRenderer, src.taaFramebufferA);
+            h.taaFramebufferB.setInt(h.taaRenderer, src.taaFramebufferB);
+            h.taaColorTextureA.setInt(h.taaRenderer, src.taaColorTextureA);
+            h.taaColorTextureB.setInt(h.taaRenderer, src.taaColorTextureB);
+            h.taaTextureAIsHistory.setBoolean(h.taaRenderer, src.taaTextureAIsHistory);
+        }
+
+        if (h.taaShader != null && h.taaShaderPrevMatrix != null && h.taaShaderPrevCameraPos != null) {
+            DhMat4f liveMat = (DhMat4f) h.taaShaderPrevMatrix.get(h.taaShader);
+            if (liveMat != null) liveMat.set(src.taaPrevProjMvm);
+            DhVec3d livePos = (DhVec3d) h.taaShaderPrevCameraPos.get(h.taaShader);
+            if (livePos != null) livePos.set(src.taaPrevCameraPos);
+        }
+
+        applyPostPass(h.ssao, src.ssao);
+        applyPostPass(h.fog, src.fog);
+        applyPostPass(h.farFade, src.farFade);
+        applyPostPass(h.vanillaFade, src.vanillaFade);
+
+        if (h.clientApiLastCameraPos != null && h.clientApiMsSinceSpeedCheck != null) {
+            h.clientApiLastCameraPos.set(ClientApi.INSTANCE, src.lastCameraPosForSpeedCheck.copy());
+            h.clientApiMsSinceSpeedCheck.setLong(ClientApi.INSTANCE, src.msSinceLastSpeedCheck);
+        }
+    }
+
+    private static void capturePostPass(@Nullable PostPassHandle h, PostPassState dst) throws IllegalAccessException {
+        if (h == null) return;
+        dst.width = h.width.getInt(h.instance);
+        dst.height = h.height.getInt(h.instance);
+        dst.framebuffer = h.framebuffer.getInt(h.instance);
+        dst.texture = h.texture.getInt(h.instance);
+    }
+
+    private static void applyPostPass(@Nullable PostPassHandle h, PostPassState src) throws IllegalAccessException {
+        if (h == null) return;
+        h.width.setInt(h.instance, src.width);
+        h.height.setInt(h.instance, src.height);
+        h.framebuffer.setInt(h.instance, src.framebuffer);
+        h.texture.setInt(h.instance, src.texture);
+    }
+
+    private static @Nullable Field findField(Class<?> cls, String name) {
+        Class<?> cur = cls;
+        while (cur != null && cur != Object.class) {
+            try {
+                Field f = cur.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (NoSuchFieldException ignored) {
+                cur = cur.getSuperclass();
+            }
+        }
+        return null;
+    }
+
+    private static void invokeDestroyQuietly(@Nullable Object obj) {
+        if (obj == null) return;
+        try {
+            Method m = obj.getClass().getMethod("destroy");
+            m.invoke(obj);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void deleteFboQuietly(int id) {
+        if (id > 0) {
+            try {
+                GL30.glDeleteFramebuffers(id);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void deleteTextureQuietly(int id) {
+        if (id > 0) {
+            try {
+                GL11.glDeleteTextures(id);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static final class PostPassHandle {
+        final Object instance;
+        final Field width;
+        final Field height;
+        final Field framebuffer;
+        final Field texture;
+
+        private PostPassHandle(Object instance, Field width, Field height, Field framebuffer, Field texture) {
+            this.instance = instance;
+            this.width = width;
+            this.height = height;
+            this.framebuffer = framebuffer;
+            this.texture = texture;
+        }
+
+        static @Nullable PostPassHandle resolve(@Nullable Object instance, String fboField, String texField) {
+            if (instance == null) return null;
+            Class<?> cls = instance.getClass();
+            Field w = findField(cls, "width");
+            Field h = findField(cls, "height");
+            Field fbo = findField(cls, fboField);
+            Field tex = findField(cls, texField);
+            if (w == null || h == null || fbo == null || tex == null) return null;
+            return new PostPassHandle(instance, w, h, fbo, tex);
+        }
+    }
+
+    private static final class PostPassState {
+        int width = -1;
+        int height = -1;
+        int framebuffer = 0;
+        int texture = 0;
+
+        void destroy() {
+            deleteFboQuietly(framebuffer);
+            deleteTextureQuietly(texture);
+            framebuffer = 0;
+            texture = 0;
+            width = -1;
+            height = -1;
+        }
+    }
+
+    private static final class DhHandles {
+        final @Nullable Object metaRenderer;
+        final @Nullable Field metaActiveFramebufferId;
+        final @Nullable Field metaActiveColorTextureId;
+        final @Nullable Field metaActiveDepthTextureId;
+        final @Nullable Field metaTextureWidth;
+        final @Nullable Field metaTextureHeight;
+        final @Nullable Field metaFramebuffer;
+        final @Nullable Field metaNullableColorTexture;
+        final @Nullable Field metaDepthTexture;
+        final @Nullable Field metaUsingMcFramebuffer;
+        final @Nullable Field metaRenderObjectsCreated;
+
+        final @Nullable Object taaRenderer;
+        final @Nullable Field taaWidth;
+        final @Nullable Field taaHeight;
+        final @Nullable Field taaFramebufferA;
+        final @Nullable Field taaFramebufferB;
+        final @Nullable Field taaColorTextureA;
+        final @Nullable Field taaColorTextureB;
+        final @Nullable Field taaTextureAIsHistory;
+
+        final @Nullable Object taaShader;
+        final @Nullable Field taaShaderPrevMatrix;
+        final @Nullable Field taaShaderPrevCameraPos;
+
+        final @Nullable PostPassHandle ssao;
+        final @Nullable PostPassHandle fog;
+        final @Nullable PostPassHandle farFade;
+        final @Nullable PostPassHandle vanillaFade;
+
+        final @Nullable Field clientApiLastCameraPos;
+        final @Nullable Field clientApiMsSinceSpeedCheck;
+
+        DhHandles() {
+            Object meta = SingletonInjector.INSTANCE.get(IDhMetaRenderer.class);
+            if (meta != null && findField(meta.getClass(), "renderObjectsCreated") != null) {
+                this.metaRenderer = meta;
+                Class<?> mc = meta.getClass();
+                this.metaActiveFramebufferId = findField(mc, "activeFramebufferId");
+                this.metaActiveColorTextureId = findField(mc, "activeColorTextureId");
+                this.metaActiveDepthTextureId = findField(mc, "activeDepthTextureId");
+                this.metaTextureWidth = findField(mc, "textureWidth");
+                this.metaTextureHeight = findField(mc, "textureHeight");
+                this.metaFramebuffer = findField(mc, "framebuffer");
+                this.metaNullableColorTexture = findField(mc, "nullableColorTexture");
+                this.metaDepthTexture = findField(mc, "depthTexture");
+                this.metaUsingMcFramebuffer = findField(mc, "usingMcFramebuffer");
+                this.metaRenderObjectsCreated = findField(mc, "renderObjectsCreated");
+            } else {
+                this.metaRenderer = null;
+                this.metaActiveFramebufferId = null;
+                this.metaActiveColorTextureId = null;
+                this.metaActiveDepthTextureId = null;
+                this.metaTextureWidth = null;
+                this.metaTextureHeight = null;
+                this.metaFramebuffer = null;
+                this.metaNullableColorTexture = null;
+                this.metaDepthTexture = null;
+                this.metaUsingMcFramebuffer = null;
+                this.metaRenderObjectsCreated = null;
+            }
+
+            Object taa = SingletonInjector.INSTANCE.get(IDhAntiAliasRenderer.class);
+            if (taa != null && findField(taa.getClass(), "framebufferA") != null) {
+                this.taaRenderer = taa;
+                Class<?> tc = taa.getClass();
+                this.taaWidth = findField(tc, "width");
+                this.taaHeight = findField(tc, "height");
+                this.taaFramebufferA = findField(tc, "framebufferA");
+                this.taaFramebufferB = findField(tc, "framebufferB");
+                this.taaColorTextureA = findField(tc, "colorTextureA");
+                this.taaColorTextureB = findField(tc, "colorTextureB");
+                this.taaTextureAIsHistory = findField(tc, "textureAIsHistory");
+            } else {
+                this.taaRenderer = null;
+                this.taaWidth = null;
+                this.taaHeight = null;
+                this.taaFramebufferA = null;
+                this.taaFramebufferB = null;
+                this.taaColorTextureA = null;
+                this.taaColorTextureB = null;
+                this.taaTextureAIsHistory = null;
+            }
+
+            Object shaderInst = null;
+            Field prevMat = null;
+            Field prevPos = null;
+            if (this.taaRenderer != null) {
+                try {
+                    String shaderClassName = this.taaRenderer.getClass().getName().replace("GlDhTaaRenderer", "GlDhTaaShader");
+                    Class<?> shaderCls = Class.forName(shaderClassName, false, this.taaRenderer.getClass().getClassLoader());
+                    Field instField = findField(shaderCls, "INSTANCE");
+                    if (instField != null) {
+                        shaderInst = instField.get(null);
+                        prevMat = findField(shaderCls, "previousDhProjMvmMatrix");
+                        prevPos = findField(shaderCls, "previousCameraPos");
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            this.taaShader = shaderInst;
+            this.taaShaderPrevMatrix = prevMat;
+            this.taaShaderPrevCameraPos = prevPos;
+
+            this.ssao = PostPassHandle.resolve(
+                    SingletonInjector.INSTANCE.get(IDhSsaoRenderer.class), "ssaoFramebuffer", "ssaoTexture");
+            this.fog = PostPassHandle.resolve(
+                    SingletonInjector.INSTANCE.get(IDhFogRenderer.class), "fogFramebuffer", "fogTexture");
+            this.farFade = PostPassHandle.resolve(
+                    SingletonInjector.INSTANCE.get(IDhFarFadeRenderer.class), "fadeFramebuffer", "fadeTexture");
+            this.vanillaFade = PostPassHandle.resolve(
+                    SingletonInjector.INSTANCE.get(IDhVanillaFadeRenderer.class), "fadeFramebuffer", "fadeTexture");
+
+            this.clientApiLastCameraPos = findField(ClientApi.class, "lastCameraPosForSpeedCheck");
+            this.clientApiMsSinceSpeedCheck = findField(ClientApi.class, "msSinceLastSpeedCheck");
+        }
+    }
+
+    private static final class SlotDhState {
+        // GlDhMetaRenderer state (defaults trigger clean creation on first secondary render)
+        boolean metaInitialized = false;
+        int metaActiveFramebufferId = -1;
+        int metaActiveColorTextureId = -1;
+        int metaActiveDepthTextureId = -1;
+        int metaTextureWidth = 0;
+        int metaTextureHeight = 0;
+        @Nullable Object metaFramebuffer = null;
+        @Nullable Object metaNullableColorTexture = null;
+        @Nullable Object metaDepthTexture = null;
+        boolean metaUsingMcFramebuffer = false;
+        boolean metaRenderObjectsCreated = false;
+
+        // GlDhTaaRenderer + GlDhTaaShader state
+        int taaWidth = -1;
+        int taaHeight = -1;
+        int taaFramebufferA = 0;
+        int taaFramebufferB = 0;
+        int taaColorTextureA = 0;
+        int taaColorTextureB = 0;
+        boolean taaTextureAIsHistory = true;
+        final DhMat4f taaPrevProjMvm = new DhMat4f();
+        final DhVec3d taaPrevCameraPos = new DhVec3d();
+
+        // Post-processing FBO/texture state
+        final PostPassState ssao = new PostPassState();
+        final PostPassState fog = new PostPassState();
+        final PostPassState farFade = new PostPassState();
+        final PostPassState vanillaFade = new PostPassState();
+
+        // ClientApi camera speed tracking
+        final DhVec3d lastCameraPosForSpeedCheck = new DhVec3d();
+        long msSinceLastSpeedCheck = 0L;
+
+        // Level tracking & optional far-distance LodQuadTree
+        @Nullable IClientLevelWrapper trackedLevelWrapper = null;
+        volatile @Nullable ClientLevelModule.ClientRenderState farRenderState = null;
+        volatile @Nullable IDhClientLevel farRenderStateLevel = null;
+
+        synchronized void closeFarRenderState() {
+            ClientLevelModule.ClientRenderState far = this.farRenderState;
+            this.farRenderState = null;
+            this.farRenderStateLevel = null;
+            if (far != null) {
+                try {
+                    far.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        void destroyGpuResources() {
+            if (metaNullableColorTexture != null) {
+                invokeDestroyQuietly(metaNullableColorTexture);
+                metaNullableColorTexture = null;
+            }
+            if (metaDepthTexture != null) {
+                invokeDestroyQuietly(metaDepthTexture);
+                metaDepthTexture = null;
+            }
+            if (metaFramebuffer != null && !metaUsingMcFramebuffer) {
+                if (metaFramebuffer instanceof IDhApiFramebuffer fb) {
+                    try {
+                        fb.destroy();
+                    } catch (Throwable ignored) {
+                    }
+                } else {
+                    invokeDestroyQuietly(metaFramebuffer);
+                }
+            }
+            metaFramebuffer = null;
+            metaRenderObjectsCreated = false;
+            metaInitialized = false;
+
+            deleteFboQuietly(taaFramebufferA);
+            deleteFboQuietly(taaFramebufferB);
+            deleteTextureQuietly(taaColorTextureA);
+            deleteTextureQuietly(taaColorTextureB);
+            taaFramebufferA = 0;
+            taaFramebufferB = 0;
+            taaColorTextureA = 0;
+            taaColorTextureB = 0;
+            taaWidth = -1;
+            taaHeight = -1;
+
+            ssao.destroy();
+            fog.destroy();
+            farFade.destroy();
+            vanillaFade.destroy();
+        }
+    }
+}

@@ -1,0 +1,16 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "dev.tandemcraft.mixin.compat.distanthorizons",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "dev.tandemcraft.render.extension.distanthorizons.DistantHorizonsMixinPlugin",
+  "client": [
+    "DistantHorizonsClientApiMixin",
+    "DistantHorizonsClientLevelMixin",
+    "DistantHorizonsClientLevelModuleMixin",
+    "DistantHorizonsClientServerLevelMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

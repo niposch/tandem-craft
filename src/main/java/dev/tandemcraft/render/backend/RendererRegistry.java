@@ -2,6 +2,7 @@ package dev.tandemcraft.render.backend;
 
 import dev.tandemcraft.render.backend.sodium.SodiumRendererBackend;
 import dev.tandemcraft.render.extension.RenderExtension;
+import dev.tandemcraft.render.extension.distanthorizons.DistantHorizonsExtension;
 import dev.tandemcraft.session.PlayerSlot;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -29,6 +30,7 @@ public final class RendererRegistry {
         backends.add(new VanillaRendererBackend());
         backends.add(new SodiumRendererBackend());
         selectBestBackend();
+        registerExtension(new DistantHorizonsExtension());
     }
 
     public static RendererRegistry get() {
@@ -77,6 +79,10 @@ public final class RendererRegistry {
 
     public void notifyLevelChanged(PlayerSlot slot, @Nullable ClientLevel newLevel) {
         activeBackend.onLevelChanged(slot, newLevel);
+        notifyExtensionsLevelChanged(slot, newLevel);
+    }
+
+    public void notifyExtensionsLevelChanged(PlayerSlot slot, @Nullable ClientLevel newLevel) {
         for (RenderExtension ext : extensions) {
             ext.onPlayerLevelChanged(slot, newLevel);
         }

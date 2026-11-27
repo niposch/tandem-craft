@@ -157,8 +157,11 @@ public final class SplitRenderOrchestrator {
                         renderConnectingPlaceholder(minecraft, slot);
                     } else {
                         RendererRegistry.get().notifyBeforeViewportWorldRender(slot, deltaTracker);
-                        minecraft.gameRenderer.render(deltaTracker, renderLevel);
-                        RendererRegistry.get().notifyAfterViewportWorldRender(slot, deltaTracker);
+                        try {
+                            minecraft.gameRenderer.render(deltaTracker, renderLevel);
+                        } finally {
+                            RendererRegistry.get().notifyAfterViewportWorldRender(slot, deltaTracker);
+                        }
 
                         // Capture live GL_VIEWPORT right after GameRenderer.render() (including PauseScreen blur!)
                         // to verify blur passes never leak full-window viewport dimensions.

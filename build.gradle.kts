@@ -70,6 +70,9 @@ modstitch {
         if (prop("deps.sodium") != null) {
             configs.register("tandemcraft-compat.sodium")
         }
+        if (prop("deps.distantHorizons") != null) {
+            configs.register("tandemcraft-compat.distanthorizons")
+        }
     }
 
     loom {
@@ -86,6 +89,14 @@ modstitch {
                         client()
                         gameDirectory.set(layout.projectDirectory.dir("run-test"))
                         systemProperty("tandemcraft.integrationTest", "true")
+                    }
+                    if (prop("deps.distantHorizons") != null) {
+                        create("integrationTestDH") {
+                            client()
+                            gameDirectory.set(layout.projectDirectory.dir("run-test-dh"))
+                            systemProperty("tandemcraft.integrationTest", "true")
+                            systemProperty("tandemcraft.integrationTest.dh", "true")
+                        }
                     }
                 }
             }
@@ -197,6 +208,58 @@ dependencies {
 
         tasks.matching { it.name == "runIntegrationTest" || it.name == "prepareIntegrationTestRun" }.configureEach {
             dependsOn(prepareIntegrationTestConfig)
+        }
+    }
+
+    // Distant Horizons (optional Milestone 2 RenderExtension; compileOnly so DH is never required at runtime)
+    prop("deps.distantHorizons")?.let { dhVer ->
+        val dhRuntime = configurations.create("distantHorizonsRuntime") {
+            isTransitive = false
+        }
+        dependencies.add(dhRuntime.name, "maven.modrinth:distanthorizons:$dhVer")
+        compileOnly("maven.modrinth:distanthorizons:$dhVer")
+
+        val syncIntegrationTestDHMods = tasks.register<Sync>("syncIntegrationTestDHMods") {
+            configurations.findByName("sodiumOuter")?.let { from(it) }
+            from(dhRuntime)
+            into(layout.projectDirectory.dir("run-test-dh/mods"))
+        }
+
+        val prepareIntegrationTestDHConfig = tasks.register("prepareIntegrationTestDHConfig") {
+            dependsOn(syncIntegrationTestDHMods)
+            val runTestDir = layout.projectDirectory.dir("run-test-dh").asFile
+            doLast {
+                val configDir = runTestDir.resolve("config")
+                configDir.mkdirs()
+                configDir.resolve("fml.toml").writeText(
+                    """
+                    disableConfigWatcher = false
+                    earlyWindowControl = false
+                    maxThreads = -1
+                    versionCheck = false
+                    disableOptimizedDFU = true
+                    """.trimIndent() + "\n"
+                )
+                runTestDir.resolve("options.txt").writeText(
+                    """
+                    soundCategory_master:0.0
+                    pauseOnLostFocus:false
+                    onboardAccessibility:false
+                    narrator:0
+                    tutorialStep:none
+                    overrideWidth:1280
+                    overrideHeight:720
+                    renderDistance:4
+                    simulationDistance:4
+                    maxFps:120
+                    fullscreen:false
+                    """.trimIndent() + "\n"
+                )
+            }
+        }
+
+        tasks.matching { it.name == "runIntegrationTestDH" || it.name == "prepareIntegrationTestDHRun" }.configureEach {
+            dependsOn(prepareIntegrationTestDHConfig)
         }
     }
 
