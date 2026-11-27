@@ -2,6 +2,7 @@ package dev.tandemcraft.render;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.VertexSorting;
 import dev.tandemcraft.TandemConfig;
 import dev.tandemcraft.context.ContextManager;
 import dev.tandemcraft.input.ControlifyBridge;
@@ -17,6 +18,8 @@ import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
+import org.joml.Matrix4f;
+import org.joml.Matrix4fStack;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -89,6 +92,9 @@ public final class SplitRenderOrchestrator {
             // 1. Render every active player into their dedicated offscreen RenderTarget
             for (PlayerSlot slot : slots) {
                 ViewportRect rect = slot.viewportRect();
+                boolean resized = slot.context().renderTarget() == null
+                        || slot.context().renderTarget().width != rect.width()
+                        || slot.context().renderTarget().height != rect.height();
                 slot.context().ensureRenderTarget(rect.width(), rect.height());
                 RenderTarget slotTarget = slot.context().renderTarget();
                 if (slotTarget == null) continue;
@@ -96,6 +102,9 @@ public final class SplitRenderOrchestrator {
                 activeRenderingSlot = slot;
                 try (ContextManager.Scope ignored = ContextManager.push(slot, true)) {
                     mcAccessor.tandem$setMainRenderTarget(slotTarget);
+                    if (resized && minecraft.levelRenderer != null) {
+                        minecraft.levelRenderer.resize(rect.width(), rect.height());
+                    }
                     slotTarget.bindWrite(true);
                     RenderSystem.clearColor(0.06f, 0.07f, 0.10f, 1.0f);
                     RenderSystem.clear(16640, Minecraft.ON_OSX);
@@ -138,38 +147,62 @@ public final class SplitRenderOrchestrator {
         }
     }
 
+    private void withGuiOrtho(Minecraft minecraft, Runnable drawAction) {
+        int guiW = minecraft.getWindow().getGuiScaledWidth();
+        int guiH = minecraft.getWindow().getGuiScaledHeight();
+        Matrix4f ortho = new Matrix4f().setOrtho(0.0f, guiW, guiH, 0.0f, 1000.0f, 21000.0f);
+        RenderSystem.setProjectionMatrix(ortho, VertexSorting.ORTHOGRAPHIC_Z);
+        Matrix4fStack mvStack = RenderSystem.getModelViewStack();
+        mvStack.pushMatrix();
+        mvStack.identity();
+        mvStack.translate(0.0f, 0.0f, -11000.0f);
+        RenderSystem.applyModelViewMatrix();
+        try {
+            drawAction.run();
+        } finally {
+            mvStack.popMatrix();
+            RenderSystem.applyModelViewMatrix();
+        }
+    }
+
     private void renderConnectingPlaceholder(Minecraft minecraft, PlayerSlot slot) {
-        GuiGraphics graphics = new GuiGraphics(minecraft, minecraft.renderBuffers().bufferSource());
-        int w = minecraft.getWindow().getGuiScaledWidth();
-        int h = minecraft.getWindow().getGuiScaledHeight();
-        graphics.fill(0, 0, w, h, 0xFF131720);
-        Component title = Component.literal("P" + slot.playerNumber() + " — " + slot.displayName());
-        Component sub = Component.translatable(slot.connectionState().translationKey());
-        graphics.drawCenteredString(minecraft.font, title, w / 2, h / 2 - 12, 0xFFFFFFFF);
-        graphics.drawCenteredString(minecraft.font, sub, w / 2, h / 2 + 4, 0xFF9FB4CC);
-        graphics.flush();
+        withGuiOrtho(minecraft, () -> {
+            GuiGraphics graphics = new GuiGraphics(minecraft, minecraft.renderBuffers().bufferSource());
+            int w = minecraft.getWindow().getGuiScaledWidth();
+            int h = minecraft.getWindow().getGuiScaledHeight();
+            graphics.fill(0, 0, w, h, 0xFF131720);
+            Component title = Component.literal("P" + slot.playerNumber() + " - " + slot.displayName());
+            Component sub = Component.translatable(slot.connectionState().translationKey());
+            graphics.drawCenteredString(minecraft.font, title, w / 2, h / 2 - 12, 0xFFFFFFFF);
+            graphics.drawCenteredString(minecraft.font, sub, w / 2, h / 2 + 4, 0xFF9FB4CC);
+            graphics.flush();
+        });
     }
 
     private void renderSlotBadge(Minecraft minecraft, PlayerSlot slot) {
-        GuiGraphics graphics = new GuiGraphics(minecraft, minecraft.renderBuffers().bufferSource());
-        String label = "P" + slot.playerNumber() + " · " + slot.displayName();
-        int textWidth = minecraft.font.width(label);
-        graphics.fill(4, 4, 10 + textWidth, 16, 0x8810141B);
-        graphics.drawString(minecraft.font, label, 7, 6, 0xFFE6EDF7, true);
-        graphics.flush();
+        withGuiOrtho(minecraft, () -> {
+            GuiGraphics graphics = new GuiGraphics(minecraft, minecraft.renderBuffers().bufferSource());
+            String label = "P" + slot.playerNumber() + " - " + slot.displayName();
+            int textWidth = minecraft.font.width(label);
+            graphics.fill(4, 4, 10 + textWidth, 16, 0x8810141B);
+            graphics.drawString(minecraft.font, label, 7, 6, 0xFFE6EDF7, true);
+            graphics.flush();
+        });
     }
 
     private void renderControlifyOverlays(Minecraft minecraft, PlayerSlot slot, DeltaTracker deltaTracker) {
         Object controlifySession = slot.context().controlifySession();
         if (controlifySession == null || slot.isPrimary()) return;
 
-        GuiGraphics graphics = new GuiGraphics(minecraft, minecraft.renderBuffers().bufferSource());
-        float partialTick = deltaTracker.getGameTimeDeltaPartialTick(false);
-        if (minecraft.screen != null) {
-            ControlifyBridge.renderSessionScreenOverlay(controlifySession, graphics, 0, 0, partialTick);
-        } else {
-            ControlifyBridge.renderSessionHudGuide(controlifySession, graphics, partialTick);
-        }
-        graphics.flush();
+        withGuiOrtho(minecraft, () -> {
+            GuiGraphics graphics = new GuiGraphics(minecraft, minecraft.renderBuffers().bufferSource());
+            float partialTick = deltaTracker.getGameTimeDeltaPartialTick(false);
+            if (minecraft.screen != null) {
+                ControlifyBridge.renderSessionScreenOverlay(controlifySession, graphics, 0, 0, partialTick);
+            } else {
+                ControlifyBridge.renderSessionHudGuide(controlifySession, graphics, partialTick);
+            }
+            graphics.flush();
+        });
     }
 }

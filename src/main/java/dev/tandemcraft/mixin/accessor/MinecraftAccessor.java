@@ -2,6 +2,7 @@ package dev.tandemcraft.mixin.accessor;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.User;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.particle.ParticleEngine;
 import net.minecraft.client.renderer.LevelRenderer;
@@ -13,6 +14,9 @@ import org.spongepowered.asm.mixin.gen.Accessor;
 
 @Mixin(Minecraft.class)
 public interface MinecraftAccessor {
+    @Accessor("user")
+    @Mutable
+    void tandem$setUser(User user);
     @Accessor("levelRenderer")
     @Mutable
     void tandem$setLevelRenderer(LevelRenderer levelRenderer);

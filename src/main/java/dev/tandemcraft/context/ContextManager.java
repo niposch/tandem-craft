@@ -1,10 +1,13 @@
 package dev.tandemcraft.context;
 
 import dev.tandemcraft.input.ControlifyBridge;
+import dev.tandemcraft.mixin.accessor.GameRendererAccessor;
 import dev.tandemcraft.mixin.accessor.MinecraftAccessor;
 import dev.tandemcraft.session.PlayerContext;
 import dev.tandemcraft.session.PlayerSlot;
+import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.User;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -71,7 +74,7 @@ public final class ContextManager {
         AutoCloseable controlifyScope = ControlifyBridge.pushSession(slot.context().controlifySession());
 
         if (!slot.isPrimary()) {
-            applyContextToMinecraft(minecraft, accessor, slot.context());
+            applyContextToMinecraft(minecraft, accessor, slot);
             slot.context().keyState().applyToGlobal();
         }
 
@@ -109,7 +112,11 @@ public final class ContextManager {
     }
 
     private static MinecraftSnapshot captureSnapshot(Minecraft mc, MinecraftAccessor acc) {
+        Camera currentCam = mc.gameRenderer != null
+                ? ((GameRendererAccessor) mc.gameRenderer).tandem$getMainCamera()
+                : null;
         return new MinecraftSnapshot(
+                mc.getUser(),
                 mc.player,
                 mc.level,
                 mc.gameMode,
@@ -120,6 +127,7 @@ public final class ContextManager {
                 mc.particleEngine,
                 mc.gui,
                 mc.screen,
+                currentCam,
                 acc.tandem$getPendingConnection(),
                 acc.tandem$getMissTime(),
                 acc.tandem$getRightClickDelay()
@@ -127,6 +135,9 @@ public final class ContextManager {
     }
 
     private static void restoreSnapshot(Minecraft mc, MinecraftAccessor acc, MinecraftSnapshot snap) {
+        if (snap.user() != null) {
+            acc.tandem$setUser(snap.user());
+        }
         mc.player = snap.player();
         mc.level = snap.level();
         mc.gameMode = snap.gameMode();
@@ -137,12 +148,17 @@ public final class ContextManager {
         acc.tandem$setParticleEngine(snap.particleEngine());
         acc.tandem$setGui(snap.gui());
         mc.screen = snap.screen();
+        if (mc.gameRenderer != null && snap.mainCamera() != null) {
+            ((GameRendererAccessor) mc.gameRenderer).tandem$setMainCamera(snap.mainCamera());
+        }
         acc.tandem$setPendingConnection(snap.pendingConnection());
         acc.tandem$setMissTime(snap.missTime());
         acc.tandem$setRightClickDelay(snap.rightClickDelay());
     }
 
-    private static void applyContextToMinecraft(Minecraft mc, MinecraftAccessor acc, PlayerContext ctx) {
+    private static void applyContextToMinecraft(Minecraft mc, MinecraftAccessor acc, PlayerSlot slot) {
+        PlayerContext ctx = slot.context();
+        acc.tandem$setUser(slot.accountSession().toMinecraftUser());
         mc.player = ctx.player();
         mc.level = ctx.level();
         mc.gameMode = ctx.gameMode();
@@ -159,6 +175,9 @@ public final class ContextManager {
             acc.tandem$setGui(ctx.gui());
         }
         mc.screen = ctx.screen();
+        if (mc.gameRenderer != null) {
+            ((GameRendererAccessor) mc.gameRenderer).tandem$setMainCamera(ctx.camera());
+        }
         acc.tandem$setPendingConnection(ctx.pendingConnection());
         acc.tandem$setMissTime(ctx.missTime());
         acc.tandem$setRightClickDelay(ctx.rightClickDelay());
@@ -201,6 +220,7 @@ public final class ContextManager {
     ) {}
 
     private record MinecraftSnapshot(
+            @Nullable User user,
             @Nullable LocalPlayer player,
             @Nullable ClientLevel level,
             @Nullable MultiPlayerGameMode gameMode,
@@ -211,6 +231,7 @@ public final class ContextManager {
             @Nullable ParticleEngine particleEngine,
             @Nullable Gui gui,
             @Nullable Screen screen,
+            @Nullable Camera mainCamera,
             @Nullable Connection pendingConnection,
             int missTime,
             int rightClickDelay

@@ -101,6 +101,10 @@ public final class PlayerSlot {
     }
 
     public boolean isInWorld() {
+        if (isPrimary()) {
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+            return mc != null && mc.player != null && mc.level != null;
+        }
         return context.player() != null && context.level() != null;
     }
 }
