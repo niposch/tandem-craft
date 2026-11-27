@@ -111,6 +111,12 @@ Every significant product, scope, and architectural decision in **Tandem Craft**
 ## D-017 — Non-Disruptive Hidden-Window In-Minecraft Integration Test Suite
 - **Origin:** `[Agent Decision]`
 - **Date:** 2026-11-27
-- **Decision:** Add a dedicated `:1.21.1-neoforge:runIntegrationTest` Gradle task running a real Minecraft 1.21.1 + NeoForge + Sodium 0.8.13 + Controlify client in an isolated `run-test/` directory with `earlyWindowControl = false`, hidden unfocused GLFW window (`GLFW_VISIBLE = GLFW_FALSE`), muted audio, and virtual Controlify controllers executing 14 end-to-end scenarios.
+- **Decision:** Add a dedicated `:1.21.1-neoforge:runIntegrationTest` Gradle task running a real Minecraft 1.21.1 + NeoForge + Sodium 0.8.13 + Controlify client in an isolated `run-test/` directory with `earlyWindowControl = false`, hidden unfocused GLFW window (`GLFW_VISIBLE = GLFW_FALSE`), muted audio, and virtual Controlify controllers executing 16 end-to-end scenarios.
 - **Rationale:** Enables fast (~30s), deterministic, non-disruptive automated verification of rendering, networking, input isolation, GUI scaling, and controller UI flows inside the real game engine without requiring manual playtesting for every fix.
+
+## D-018 — Whole-Engine Per-Player Isolation (`GameRenderer` + `MouseHandler`) & Real Vanilla `Minecraft.tick()` Per Slot
+- **Origin:** `[Agent Decision]` *(supersedes field-by-field `GameRenderer`/`MouseHandler` copying in D-015)*
+- **Date:** 2026-11-27
+- **Decision:** Give every secondary `PlayerContext` its own dedicated `GameRenderer` (sharing Primary's compiled shaders and detaching them before `close()`) and `MouseHandler` instances, run vanilla's real `Minecraft.tick()` once per active player inside `ContextManager.push(slot)` (guarding only true global singletons), isolate remaining per-player `Options` flags (`cameraType` F5, `hideGui` F1, `smoothCamera`, `lastInputType`), rebind `GameRenderer.blurEffect` (`PostChain`) to the active slot's FBO in `GameRendererMixin`, allow controller continuous mining (`continueAttack`), and intercept secondary `PauseScreen.onDisconnect` / `Minecraft.disconnect` to cleanly remove only that secondary player.
+- **Rationale:** Inspired by studying `zortos293/Couchcraft`'s context-switching design and auditing all `Minecraft`/`Options`/`GameRenderer` fields in 1.21.1. Eliminates field-by-field whack-a-mole isolation bugs (F5, F1, LightTexture, PauseScreen 2× blur stretching, continuous mining, secondary Save & Quit disconnecting Player 1, and host UUID clobbering) in one cohesive architecture.
 

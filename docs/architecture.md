@@ -34,11 +34,12 @@ flowchart TD
   - `Entity cameraEntity`
   - `HitResult hitResult` + `Entity crosshairPickEntity`
   - `ClientPacketListener` / `Connection` (plus pending handshake/login `Connection` while connecting)
+  - `GameRenderer gameRenderer` (dedicated whole engine per secondary slot—isolated `Camera`, `ItemInHandRenderer`, `LightTexture`, `OverlayTexture`, FOV, zoom, nausea, totem activation, and `PostChain` blur/spectator effects, sharing Primary's compiled shaders for 0ms hot-join)
   - `LevelRenderer levelRenderer` (which in Sodium 0.8 automatically owns an isolated `SodiumWorldRenderer` + `RenderSectionManager`)
-  - `Camera mainCamera`, per-slot `ItemInHandRenderer`, and `GameRenderer` per-player FOV / darken / confusion / totem-activation state
-  - `Gui gui` (per-player HUD, chat, bossbar, subtitles, actionbar)
+  - `Gui gui` (per-player HUD, chat, bossbar, subtitles, actionbar, F3 debug overlay)
+  - `MouseHandler mouseHandler` (dedicated whole engine per secondary slot—initialized offscreen at `(-1000, -1000)`, never touches OS GLFW cursor APIs, ignores window focus for virtual mouse input)
   - `Screen screen` (independent inventory, crafting, chest, pause, and Split-Screen Hub screens, auto-resized to each slot's split GUI dimensions)
-  - `MouseHandler` state (`mouseX`, `mouseY`, `mouseGrabbed`, `accumulatedDX`, `accumulatedDY` — defaulted offscreen at `(-1000, -1000)` for controller-only secondary slots so Player 1's captured OS cursor never highlights secondary inventory slots)
+  - Per-player `Options` & `Minecraft` state: `cameraType` (`F5`), `hideGui` (`F1`), `smoothCamera`, `lastInputType`
   - `ParticleEngine particleEngine` (shared with Primary's reloaded sprite engine)
   - `PlayerKeyState` (isolated `KeyMapping` down/click counts so players never collide on keybinds)
   - `ControlifyPlayerSession` (when bound to a controller via Controlify's multiplayer API)
@@ -49,8 +50,11 @@ flowchart TD
 - **`ContextManager`** & **`ContextScope`** (`AutoCloseable`):
   - Enters a `PlayerSlot`'s context via `try (ContextScope scope = ContextManager.push(slot)) { ... }`.
   - Supports nesting (stack-based) and guarantees restoration in `close()` even if a tick or render exception occurs.
-  - Captures/restores all per-player fields on `Minecraft`, `GameRenderer`, and `MouseHandler` (via thin Mixin accessors), swaps `Window` virtual viewport metrics (`width`, `height`, `screenWidth`, `screenHeight`, `guiScaledWidth`, `guiScaledHeight`, `guiScale` with a 260×200 split-pane scale floor), swaps `KeyMapping` states, and activates the slot's `ControlifyPlayerSession` if present.
-  - `PacketUtilsMixin` wraps Netty -> Render thread packet execution in `ContextManager.push(slot, false)` whenever a packet belongs to a secondary slot's `Connection`, and `ContextManager.saveMinecraftIntoContext` immediately records `mc.player.connection` so `SessionConnector` never drops a newly logged-in slot.
+  - Captures/restores whole per-player engine instances (`GameRenderer`, `LevelRenderer`, `MouseHandler`, `Gui`) plus per-player `Minecraft`/`Options` fields (`cameraType`, `hideGui`, `smoothCamera`, `lastInputType`, `player`, `level`, `gameMode`, `screen`, `user`, `hitResult`, `missTime`, `rightClickDelay`), swaps `Window` virtual viewport metrics (`width`, `height`, `screenWidth`, `screenHeight`, `guiScaledWidth`, `guiScaledHeight`, `guiScale` with a 260×200 split-pane scale floor), swaps `KeyMapping` states, and activates the slot's `ControlifyPlayerSession` if present.
+  - `MinecraftMixin` wraps `Minecraft.tick()` inside `runTick()` so every active player runs vanilla's full `Minecraft.tick()` inside their `ContextManager` scope (skipping only true global singletons such as `SoundManager`, `MusicManager`, `TextureManager`, `KeyboardHandler`, `ParticleEngine`, `ChatListener`, `Tutorial`, and NeoForge global client tick events on secondary slots).
+  - `GameRendererMixin` dynamically ensures `GameRenderer.blurEffect` (`PostChain`) targets the active viewport FBO (`slotTarget` in split-screen, main FBO in single-screen) so `PauseScreen` blur passes never rebind the full-window framebuffer or stretch buttons horizontally.
+  - `PauseScreenMixin` & `MinecraftMixin.disconnect` intercept secondary disconnects ("Save and Quit") and schedule safe deferred removal of only that secondary slot via `SplitSessionManager.requestRemoveSlot(...)`, keeping Player 1 undisturbed in-world.
+  - `PacketUtilsMixin` wraps Netty -> Render thread packet execution in `ContextManager.push(slot, false)` whenever a packet belongs to a secondary slot's `Connection`, `ClientPacketListenerMixin` protects `IntegratedServer.setUUID` and host music, and `ContextManager.saveMinecraftIntoContext` immediately records `mc.player.connection` so `SessionConnector` never drops a newly logged-in slot.
 
 ### 3. Networking & Accounts (`dev.tandemcraft.network`)
 - **`AccountProvider` / `AccountSession`**:

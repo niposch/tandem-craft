@@ -40,14 +40,16 @@
   - [x] Controlify fork compiles & publishes `:1.21.1-neoforge:publishToMavenLocal`
   - [x] Tandem Craft compiles cleanly (`:1.21.1-neoforge:build`) with Sodium 0.8.13 + Controlify
   - [x] Unit tests (`SplitLayoutModeTest`, `ViewportOverrideTest`) pass
-  - [x] Non-disruptive in-Minecraft integration suite (`:1.21.1-neoforge:runIntegrationTest`) — **14/14 passing**:
+  - [x] Non-disruptive in-Minecraft integration suite (`:1.21.1-neoforge:runIntegrationTest`) — **16/16 passing**:
     - Sodium 0.8 dual `SodiumWorldRenderer` isolation & clean GPU buffer disposal
+    - Whole-engine per-player `GameRenderer`, `MouseHandler`, `LevelRenderer`, `Gui` & real vanilla `Minecraft.tick()` per slot
     - Mid-world 2P and 3P hot-join, layout cycling (`AUTO`/`VERTICAL`/`HORIZONTAL`/`GRID_2X2`), and hot-leave
-    - Split viewport auto-resizing & `GameRenderer` blur/PostChain sizing
+    - Split viewport auto-resizing & `PauseScreen` `PostChain` blur/viewport integrity (zero 2× horizontal stretching)
     - Smart Pause (server keeps ticking while only P2 is paused; pauses when all pause)
     - P2 controller `PauseScreen` open/close (`Start`/`B`) + button click (`A`) & `InventoryScreen` open/virtual-mouse/close (`Y`/`B`)
     - P1 OS mouse cursor & grab isolation while P2 opens/uses InventoryScreen
-    - FOV, hand swing, key state, movement, look, jump, and attack (`RT`) isolation between P1 and P2
+    - F5 perspective (`cameraType`), F1 HUD visibility (`hideGui`), smooth camera, FOV, hand swing, key state, movement, look, jump, and attack (`RT`) isolation between P1 and P2
+    - Secondary player "Save and Quit / Disconnect" cleanly drops only that player while P1 remains in-world
     - `SplitScreenHubScreen` live rendering during active split-screen
 - [ ] **Remaining Live Polish / QA**
   - [ ] External offline-mode multiplayer server live test (2P TCP connection to dedicated server)
