@@ -8,16 +8,16 @@ fun prop(name: String): String? =
     findProperty(name)?.toString()?.takeUnless { it.isBlank() }
 
 val mcVersion = prop("mcVersion") ?: error("mcVersion property is required")
-val modVersion = prop("modVersion") ?: "0.1.0-alpha.1"
-val modId = prop("modId") ?: "tandemcraft"
-val modName = prop("modName") ?: "Tandem Craft"
+val propModVersion = prop("modVersion") ?: "0.1.0-alpha.1"
+val propModId = prop("modId") ?: "tandemcraft"
+val propModName = prop("modName") ?: "Tandem Craft"
 val loader = when {
     modstitch.isLoom -> "fabric"
     modstitch.isModDevGradle -> "neoforge"
     else -> error("Unsupported modstitch platform")
 }
 
-version = "$modVersion+$mcVersion-$loader"
+version = "$propModVersion+$mcVersion-$loader"
 group = prop("modGroup") ?: "dev.tandemcraft"
 
 java {
@@ -33,6 +33,7 @@ repositories {
     maven("https://maven.neoforged.net/releases/")
     maven("https://maven.fabricmc.net/")
     maven("https://maven.isxander.dev/releases")
+    maven("https://maven.quiltmc.org/repository/release")
     maven("https://api.modrinth.com/maven") {
         content {
             includeGroup("maven.modrinth")
@@ -50,13 +51,13 @@ modstitch {
     }
 
     metadata {
-        this.modId = modId
-        this.modName = modName
-        this.modVersion = project.version.toString()
-        this.modGroup = project.group.toString()
-        this.modLicense = prop("modLicense") ?: "LGPL-3.0-or-later"
-        this.modAuthor = prop("modAuthor") ?: "Tandem Craft Contributors"
-        this.modDescription = prop("modDescription") ?: ""
+        modId = propModId
+        modName = propModName
+        modVersion = project.version.toString()
+        modGroup = project.group.toString()
+        modLicense = prop("modLicense") ?: "LGPL-3.0-or-later"
+        modAuthor = prop("modAuthor") ?: "Tandem Craft Contributors"
+        modDescription = prop("modDescription") ?: ""
 
         prop("packFormat")?.let { replacementProperties.put("pack_format", it) }
         prop("meta.mcDep")?.let { replacementProperties.put("mc", it) }
@@ -105,8 +106,28 @@ dependencies {
     }
 
     // Sodium (primary Milestone 1 renderer target)
+    // Sodium 0.8 NeoForge ships its mod classes inside META-INF/jarjar/*-mod.jar,
+    // so we extract that inner jar onto compileOnly while keeping the outer jar on runtime.
     prop("deps.sodium")?.let { sodiumVer ->
-        modstitchModCompileOnly("maven.modrinth:sodium:$sodiumVer")
+        val sodiumOuter = configurations.create("sodiumOuter") {
+            isTransitive = false
+        }
+        dependencies.add(sodiumOuter.name, "maven.modrinth:sodium:$sodiumVer")
+
+        val extractSodiumInnerJar = tasks.register<Copy>("extractSodiumInnerJar") {
+            from(provider {
+                sodiumOuter.files.map { zipTree(it) }
+            }) {
+                include("META-INF/jarjar/*sodium*-mod.jar")
+                eachFile { path = name }
+                includeEmptyDirs = false
+            }
+            into(layout.buildDirectory.dir("tmp/sodium-compile"))
+        }
+
+        compileOnly(files(extractSodiumInnerJar.map { task ->
+            fileTree(task.destinationDir) { include("*.jar") }
+        }))
         modstitchModLocalRuntime("maven.modrinth:sodium:$sodiumVer")
     }
 
