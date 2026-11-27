@@ -218,7 +218,13 @@ public final class ControlifyBridge {
             ControlifyMultiplayerApi api = ControlifyMultiplayerApi.get();
             List<InputDevice.ControlifyController> holding = new ArrayList<>();
             for (ControllerEntity c : api.getUnclaimedControllers()) {
-                if (dev.isxander.controlify.bindings.ControlifyBindings.PAUSE.on(c).digitalNow()) {
+                // Read raw physical START button directly (not context-gated ControlifyBindings.PAUSE)
+                // so Hold-START drop-in works reliably even when a screen (e.g. PauseScreen) is open.
+                boolean startHeld = c.input()
+                        .map(i -> i.rawStateNow().isButtonDown(dev.isxander.controlify.controller.input.GamepadInputs.START_BUTTON)
+                                || i.rawLiveStateNow().isButtonDown(dev.isxander.controlify.controller.input.GamepadInputs.START_BUTTON))
+                        .orElse(false);
+                if (startHeld) {
                     holding.add(new InputDevice.ControlifyController(c.uid(), c.name()));
                 }
             }

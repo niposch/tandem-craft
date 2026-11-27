@@ -1226,7 +1226,9 @@ public final class IntegrationTestRunner {
                     dropInTapDidNotSpawn = SplitSessionManager.get().playerCount() == 1
                             && dev.tandemcraft.input.InputRouter.get().activeDropInProgress() == null;
                 } else if (phaseTicks == 7) {
-                    // Begin continuous Hold-START
+                    // Open PauseScreen on P1 to verify Hold-START drop-in STILL works even when a screen is open
+                    // (regression check: raw START_BUTTON must not be suppressed by BindContext.IN_GAME)
+                    mc.setScreen(new PauseScreen(true));
                     pushVirt(VIRT_P2_UID, Set.of("start"), Map.of());
                 } else if (phaseTicks == 18) {
                     // ~11 ticks held: progress bar should be active and partway filled
@@ -1238,6 +1240,7 @@ public final class IntegrationTestRunner {
                 } else if (phaseTicks == 40) {
                     // ~33 ticks held (>= 30 ticks): P2 must have joined cleanly
                     pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                    mc.setScreen(null);
                     boolean joinedAfterHold = SplitSessionManager.get().playerCount() == 2
                             && dev.tandemcraft.input.InputRouter.get().activeDropInProgress() == null;
                     boolean ok = dropInTapDidNotSpawn && dropInMidProgressSeen && joinedAfterHold;
