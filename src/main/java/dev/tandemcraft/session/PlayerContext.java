@@ -63,9 +63,9 @@ public final class PlayerContext {
         if (this.levelRenderer == null) {
             this.levelRenderer = RendererRegistry.get().activeBackend().createLevelRenderer(minecraft, slot);
         }
-        if (this.particleEngine == null) {
-            this.particleEngine = new ParticleEngine(this.level, minecraft.getTextureManager());
-        }
+        // Share Minecraft's primary ParticleEngine so all vanilla & modded particle sprite atlases
+        // loaded during resource reload remain valid without re-running resource reloads.
+        this.particleEngine = null;
         if (this.gui == null) {
             this.gui = new Gui(minecraft);
         }

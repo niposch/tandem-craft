@@ -193,9 +193,6 @@ public final class ContextManager {
         if (mc.levelRenderer != null) {
             ctx.setLevelRenderer(mc.levelRenderer);
         }
-        if (mc.particleEngine != null) {
-            ctx.setParticleEngine(mc.particleEngine);
-        }
         if (mc.gui != null) {
             ctx.setGui(mc.gui);
         }

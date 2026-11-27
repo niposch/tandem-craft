@@ -98,9 +98,6 @@ public abstract class MinecraftMixin {
                 if (self.levelRenderer != null) {
                     self.levelRenderer.tick();
                 }
-                if (self.particleEngine != null) {
-                    self.particleEngine.tick();
-                }
                 if (self.gui != null) {
                     self.gui.tick(false);
                 }

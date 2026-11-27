@@ -4,6 +4,7 @@ import dev.tandemcraft.context.ContextManager;
 import dev.tandemcraft.render.backend.RendererBackend;
 import dev.tandemcraft.session.PlayerSlot;
 import dev.tandemcraft.session.SplitSessionManager;
+import net.caffeinemc.mods.sodium.client.gl.device.RenderDevice;
 import net.caffeinemc.mods.sodium.client.render.SodiumWorldRenderer;
 import net.caffeinemc.mods.sodium.client.world.LevelRendererExtension;
 import net.minecraft.client.Minecraft;
@@ -103,7 +104,12 @@ public final class SodiumRendererBackend implements RendererBackend {
         try {
             SodiumWorldRenderer sodiumRenderer = extractSodiumRenderer(lr);
             if (sodiumRenderer != null) {
-                sodiumRenderer.setLevel(null);
+                RenderDevice.enterManagedCode();
+                try {
+                    sodiumRenderer.setLevel(null);
+                } finally {
+                    RenderDevice.exitManagedCode();
+                }
                 LOGGER.debug("Released SodiumWorldRenderer GPU buffers for slot {}", slot.playerNumber());
             }
         } catch (Throwable t) {
