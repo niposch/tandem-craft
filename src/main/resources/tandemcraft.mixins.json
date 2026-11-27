@@ -8,6 +8,7 @@
     "accessor.GameRendererAccessor",
     "accessor.KeyMappingAccessor",
     "accessor.MinecraftAccessor",
+    "accessor.MouseHandlerAccessor",
     "accessor.ServerConnectionListenerAccessor",
     "core.ChannelMixin",
     "core.ConnectionMixin",

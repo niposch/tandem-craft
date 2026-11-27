@@ -168,7 +168,8 @@ public final class SessionConnector {
                     if (listener instanceof ClientPacketListener playListener) {
                         slot.context().setPacketListener(playListener);
                         slot.context().setPendingConnection(null);
-                        if (slot.connectionState() != ConnectionState.CONNECTED && slot.context().player() != null) {
+                        boolean hasPlayer = Minecraft.getInstance().player != null || slot.context().player() != null;
+                        if (slot.connectionState() != ConnectionState.CONNECTED && hasPlayer) {
                             slot.setConnectionState(ConnectionState.CONNECTED);
                             SplitSessionManager.get().recomputeLayout();
                             LOGGER.info("Secondary slot {} ({}) entered world!", slot.playerNumber(), slot.displayName());
@@ -193,6 +194,10 @@ public final class SessionConnector {
     private @Nullable Connection activeConnection(PlayerSlot slot) {
         if (slot.context().packetListener() != null) {
             return slot.context().packetListener().getConnection();
+        }
+        if (slot.context().player() != null && slot.context().player().connection != null) {
+            slot.context().setPacketListener(slot.context().player().connection);
+            return slot.context().player().connection.getConnection();
         }
         return slot.context().pendingConnection();
     }

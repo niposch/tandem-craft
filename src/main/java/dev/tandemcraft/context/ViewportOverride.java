@@ -29,8 +29,8 @@ public final class ViewportOverride {
         }
         int autoScale = 1;
         while (autoScale < Math.max(1, (int) Math.round(baseScale))
-                && width / (autoScale + 1) >= 320
-                && height / (autoScale + 1) >= 240) {
+                && width / (autoScale + 1) >= 260
+                && height / (autoScale + 1) >= 200) {
             autoScale++;
         }
         return Math.max(1.0, autoScale);

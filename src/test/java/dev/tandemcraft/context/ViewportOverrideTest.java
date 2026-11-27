@@ -34,7 +34,8 @@ class ViewportOverrideTest {
 
     @Test
     void autoGuiScaleDownscalesSmallPanesSoMenusFit() {
-        double scale = ViewportOverride.computeEffectiveGuiScale(640, 540, 4.0, 0);
-        assertEquals(2.0, scale);
+        assertEquals(2.0, ViewportOverride.computeEffectiveGuiScale(640, 540, 4.0, 0));
+        // 1280x720 side-by-side pane with 4px divider -> 638x720 should stay readable at scale 2 (319x360)
+        assertEquals(2.0, ViewportOverride.computeEffectiveGuiScale(638, 720, 3.0, 0));
     }
 }

@@ -3,6 +3,7 @@ package dev.tandemcraft.context;
 import dev.tandemcraft.input.ControlifyBridge;
 import dev.tandemcraft.mixin.accessor.GameRendererAccessor;
 import dev.tandemcraft.mixin.accessor.MinecraftAccessor;
+import dev.tandemcraft.mixin.accessor.MouseHandlerAccessor;
 import dev.tandemcraft.session.PlayerContext;
 import dev.tandemcraft.session.PlayerSlot;
 import net.minecraft.client.Camera;
@@ -115,6 +116,7 @@ public final class ContextManager {
 
     private static MinecraftSnapshot captureSnapshot(Minecraft mc, MinecraftAccessor acc) {
         GameRendererAccessor gr = mc.gameRenderer != null ? (GameRendererAccessor) mc.gameRenderer : null;
+        MouseHandlerAccessor mh = mc.mouseHandler != null ? (MouseHandlerAccessor) mc.mouseHandler : null;
         return new MinecraftSnapshot(
                 mc.getUser(),
                 mc.player,
@@ -136,6 +138,11 @@ public final class ContextManager {
                 gr != null ? gr.tandem$getConfusionAnimationTick() : 0,
                 gr != null ? gr.tandem$getItemActivationItem() : null,
                 gr != null ? gr.tandem$getItemActivationTicks() : 0,
+                mh != null ? mh.tandem$getXpos() : 0.0,
+                mh != null ? mh.tandem$getYpos() : 0.0,
+                mh != null && mh.tandem$isMouseGrabbed(),
+                mh != null ? mh.tandem$getAccumulatedDX() : 0.0,
+                mh != null ? mh.tandem$getAccumulatedDY() : 0.0,
                 acc.tandem$getPendingConnection(),
                 acc.tandem$getMissTime(),
                 acc.tandem$getRightClickDelay()
@@ -171,6 +178,14 @@ public final class ContextManager {
             gr.tandem$setConfusionAnimationTick(snap.confusionAnimationTick());
             gr.tandem$setItemActivationItem(snap.itemActivationItem());
             gr.tandem$setItemActivationTicks(snap.itemActivationTicks());
+        }
+        if (mc.mouseHandler != null) {
+            MouseHandlerAccessor mh = (MouseHandlerAccessor) mc.mouseHandler;
+            mh.tandem$setXpos(snap.mouseX());
+            mh.tandem$setYpos(snap.mouseY());
+            mh.tandem$setMouseGrabbed(snap.mouseGrabbed());
+            mh.tandem$setAccumulatedDX(snap.accumulatedDX());
+            mh.tandem$setAccumulatedDY(snap.accumulatedDY());
         }
         acc.tandem$setPendingConnection(snap.pendingConnection());
         acc.tandem$setMissTime(snap.missTime());
@@ -210,6 +225,14 @@ public final class ContextManager {
             gr.tandem$setItemActivationItem(ctx.itemActivationItem());
             gr.tandem$setItemActivationTicks(ctx.itemActivationTicks());
         }
+        if (mc.mouseHandler != null) {
+            MouseHandlerAccessor mh = (MouseHandlerAccessor) mc.mouseHandler;
+            mh.tandem$setXpos(ctx.mouseX());
+            mh.tandem$setYpos(ctx.mouseY());
+            mh.tandem$setMouseGrabbed(ctx.mouseGrabbed());
+            mh.tandem$setAccumulatedDX(ctx.accumulatedDX());
+            mh.tandem$setAccumulatedDY(ctx.accumulatedDY());
+        }
         acc.tandem$setPendingConnection(ctx.pendingConnection());
         acc.tandem$setMissTime(ctx.missTime());
         acc.tandem$setRightClickDelay(ctx.rightClickDelay());
@@ -217,6 +240,9 @@ public final class ContextManager {
 
     private static void saveMinecraftIntoContext(Minecraft mc, MinecraftAccessor acc, PlayerContext ctx) {
         ctx.setPlayer(mc.player);
+        if (mc.player != null && mc.player.connection != null) {
+            ctx.setPacketListener(mc.player.connection);
+        }
         ctx.setLevel(mc.level);
         ctx.setGameMode(mc.gameMode);
         ctx.setCameraEntity(mc.cameraEntity);
@@ -238,6 +264,14 @@ public final class ContextManager {
             ctx.setConfusionAnimationTick(gr.tandem$getConfusionAnimationTick());
             ctx.setItemActivationItem(gr.tandem$getItemActivationItem());
             ctx.setItemActivationTicks(gr.tandem$getItemActivationTicks());
+        }
+        if (mc.mouseHandler != null) {
+            MouseHandlerAccessor mh = (MouseHandlerAccessor) mc.mouseHandler;
+            ctx.setMouseX(mh.tandem$getXpos());
+            ctx.setMouseY(mh.tandem$getYpos());
+            ctx.setMouseGrabbed(mh.tandem$isMouseGrabbed());
+            ctx.setAccumulatedDX(mh.tandem$getAccumulatedDX());
+            ctx.setAccumulatedDY(mh.tandem$getAccumulatedDY());
         }
         ctx.setPendingConnection(acc.tandem$getPendingConnection());
         ctx.setMissTime(acc.tandem$getMissTime());
@@ -279,6 +313,11 @@ public final class ContextManager {
             int confusionAnimationTick,
             @Nullable ItemStack itemActivationItem,
             int itemActivationTicks,
+            double mouseX,
+            double mouseY,
+            boolean mouseGrabbed,
+            double accumulatedDX,
+            double accumulatedDY,
             @Nullable Connection pendingConnection,
             int missTime,
             int rightClickDelay

@@ -59,6 +59,13 @@ public final class PlayerContext {
     private int missTime;
     private int rightClickDelay;
 
+    // Isolated per-player mouse cursor state (off-screen by default so P1's OS cursor never highlights P2's slots)
+    private double mouseX = -1000.0;
+    private double mouseY = -1000.0;
+    private boolean mouseGrabbed = true;
+    private double accumulatedDX = 0.0;
+    private double accumulatedDY = 0.0;
+
     public void ensureRenderTarget(int width, int height) {
         int safeW = Math.max(1, width);
         int safeH = Math.max(1, height);
@@ -212,4 +219,19 @@ public final class PlayerContext {
 
     public int rightClickDelay() { return rightClickDelay; }
     public void setRightClickDelay(int rightClickDelay) { this.rightClickDelay = rightClickDelay; }
+
+    public double mouseX() { return mouseX; }
+    public void setMouseX(double mouseX) { this.mouseX = mouseX; }
+
+    public double mouseY() { return mouseY; }
+    public void setMouseY(double mouseY) { this.mouseY = mouseY; }
+
+    public boolean mouseGrabbed() { return mouseGrabbed; }
+    public void setMouseGrabbed(boolean mouseGrabbed) { this.mouseGrabbed = mouseGrabbed; }
+
+    public double accumulatedDX() { return accumulatedDX; }
+    public void setAccumulatedDX(double accumulatedDX) { this.accumulatedDX = accumulatedDX; }
+
+    public double accumulatedDY() { return accumulatedDY; }
+    public void setAccumulatedDY(double accumulatedDY) { this.accumulatedDY = accumulatedDY; }
 }

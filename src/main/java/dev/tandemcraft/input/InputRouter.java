@@ -5,6 +5,7 @@ import dev.tandemcraft.context.ContextManager;
 import dev.tandemcraft.session.ConnectionState;
 import dev.tandemcraft.session.PlayerSlot;
 import dev.tandemcraft.session.SplitSessionManager;
+import dev.tandemcraft.testing.IntegrationTestMode;
 import net.minecraft.client.Minecraft;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -46,7 +47,7 @@ public final class InputRouter {
         }
 
         // 2. Tick Controlify sessions for all connected secondary players inside their ContextScope
-        boolean outOfFocus = !minecraft.isWindowActive();
+        boolean outOfFocus = !IntegrationTestMode.isEnabled() && !minecraft.isWindowActive();
         for (PlayerSlot secondary : manager.secondarySlots()) {
             if (secondary.connectionState() != ConnectionState.CONNECTED) continue;
             Object controlifySession = secondary.context().controlifySession();
