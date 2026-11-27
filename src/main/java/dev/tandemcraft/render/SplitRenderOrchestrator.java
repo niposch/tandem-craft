@@ -39,6 +39,8 @@ public final class SplitRenderOrchestrator {
     private RenderOutput renderOutput = new SingleWindowSplitOutput();
     private boolean renderingSplitFrame = false;
     private PlayerSlot activeRenderingSlot = null;
+    private int lastGameRendererWidth = -1;
+    private int lastGameRendererHeight = -1;
 
     private SplitRenderOrchestrator() {}
 
@@ -73,6 +75,13 @@ public final class SplitRenderOrchestrator {
     public boolean renderSplitFrame(Minecraft minecraft, DeltaTracker deltaTracker, boolean renderLevel) {
         SplitSessionManager sessionManager = SplitSessionManager.get();
         if (!sessionManager.isSplitScreenActive()) {
+            int fullW = minecraft.getWindow().getWidth();
+            int fullH = minecraft.getWindow().getHeight();
+            if (lastGameRendererWidth != -1 && (lastGameRendererWidth != fullW || lastGameRendererHeight != fullH)) {
+                minecraft.gameRenderer.resize(fullW, fullH);
+                lastGameRendererWidth = -1;
+                lastGameRendererHeight = -1;
+            }
             return false;
         }
 
@@ -102,10 +111,26 @@ public final class SplitRenderOrchestrator {
                 activeRenderingSlot = slot;
                 try (ContextManager.Scope ignored = ContextManager.push(slot, true)) {
                     mcAccessor.tandem$setMainRenderTarget(slotTarget);
-                    if (resized && minecraft.levelRenderer != null) {
+                    // Keep GameRenderer's internal PostChains (including PauseScreen blurEffect!)
+                    // sized to this viewport so blur passes never stretch 2x horizontally.
+                    if (lastGameRendererWidth != rect.width() || lastGameRendererHeight != rect.height()) {
+                        minecraft.gameRenderer.resize(rect.width(), rect.height());
+                        lastGameRendererWidth = rect.width();
+                        lastGameRendererHeight = rect.height();
+                    } else if (resized && minecraft.levelRenderer != null) {
                         minecraft.levelRenderer.resize(rect.width(), rect.height());
                     }
+
+                    // Keep any open Screen sized to this slot's split GUI dimensions so inventories
+                    // and pause menus center cleanly inside their own pane.
+                    int guiW = minecraft.getWindow().getGuiScaledWidth();
+                    int guiH = minecraft.getWindow().getGuiScaledHeight();
+                    if (minecraft.screen != null && (minecraft.screen.width != guiW || minecraft.screen.height != guiH)) {
+                        minecraft.screen.resize(minecraft, guiW, guiH);
+                    }
+
                     slotTarget.bindWrite(true);
+                    RenderSystem.viewport(0, 0, slotTarget.width, slotTarget.height);
                     RenderSystem.clearColor(0.06f, 0.07f, 0.10f, 1.0f);
                     RenderSystem.clear(16640, Minecraft.ON_OSX);
 
@@ -116,6 +141,9 @@ public final class SplitRenderOrchestrator {
                         minecraft.gameRenderer.render(deltaTracker, renderLevel);
                         RendererRegistry.get().notifyAfterViewportWorldRender(slot, deltaTracker);
 
+                        // Re-bind slot FBO & viewport cleanly after GameRenderer/blur passes before overlays
+                        slotTarget.bindWrite(true);
+                        RenderSystem.viewport(0, 0, slotTarget.width, slotTarget.height);
                         if (TandemConfig.get().showSlotBadges()) {
                             renderSlotBadge(minecraft, slot);
                         }

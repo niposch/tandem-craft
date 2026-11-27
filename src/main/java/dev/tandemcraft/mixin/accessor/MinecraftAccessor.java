@@ -51,4 +51,7 @@ public interface MinecraftAccessor {
 
     @Accessor("rightClickDelay")
     void tandem$setRightClickDelay(int delay);
+
+    @org.spongepowered.asm.mixin.gen.Invoker("handleKeybinds")
+    void tandem$handleKeybinds();
 }

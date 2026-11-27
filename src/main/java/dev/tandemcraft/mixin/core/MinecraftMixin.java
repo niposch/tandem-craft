@@ -2,6 +2,7 @@ package dev.tandemcraft.mixin.core;
 
 import dev.tandemcraft.context.ContextManager;
 import dev.tandemcraft.input.InputRouter;
+import dev.tandemcraft.mixin.accessor.GameRendererAccessor;
 import dev.tandemcraft.mixin.accessor.ServerConnectionListenerAccessor;
 import dev.tandemcraft.network.SessionConnector;
 import dev.tandemcraft.network.WorldConnectionTarget;
@@ -53,6 +54,7 @@ public abstract class MinecraftMixin {
     )
     private void tandem$renderSplitScreenViewports(GameRenderer gameRenderer, DeltaTracker deltaTracker, boolean renderLevel) {
         Minecraft self = (Minecraft) (Object) this;
+        InputRouter.get().processSecondaryLook(deltaTracker.getGameTimeDeltaTicks());
         if (!SplitRenderOrchestrator.get().renderSplitFrame(self, deltaTracker, renderLevel)) {
             gameRenderer.render(deltaTracker, renderLevel);
         }
@@ -87,6 +89,11 @@ public abstract class MinecraftMixin {
             try (ContextManager.Scope ignored = ContextManager.push(secondary, true)) {
                 if (self.screen != null) {
                     self.screen.tick();
+                } else {
+                    if (self.gameRenderer != null) {
+                        self.gameRenderer.pick(1.0F);
+                    }
+                    ((dev.tandemcraft.mixin.accessor.MinecraftAccessor) self).tandem$handleKeybinds();
                 }
                 if (self.gameMode != null) {
                     self.gameMode.tick();
@@ -97,6 +104,12 @@ public abstract class MinecraftMixin {
                 }
                 if (self.levelRenderer != null) {
                     self.levelRenderer.tick();
+                }
+                if (self.gameRenderer != null) {
+                    GameRendererAccessor gr = (GameRendererAccessor) self.gameRenderer;
+                    gr.tandem$tickFov();
+                    gr.tandem$getMainCamera().tick();
+                    gr.tandem$getItemInHandRenderer().tick();
                 }
                 if (self.gui != null) {
                     self.gui.tick(false);

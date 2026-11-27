@@ -13,10 +13,12 @@ import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.client.particle.ParticleEngine;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.renderer.ItemInHandRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.HitResult;
 import org.jetbrains.annotations.Nullable;
 
@@ -36,10 +38,19 @@ public final class PlayerContext {
     private @Nullable ClientPacketListener packetListener;
 
     private @Nullable LevelRenderer levelRenderer;
+    private @Nullable ItemInHandRenderer itemInHandRenderer;
     private @Nullable ParticleEngine particleEngine;
     private @Nullable Gui gui;
     private @Nullable Screen screen;
     private final Camera camera = new Camera();
+
+    private float fov = 1.0f;
+    private float oldFov = 1.0f;
+    private float darkenWorldAmount = 0.0f;
+    private float darkenWorldAmountO = 0.0f;
+    private int confusionAnimationTick = 0;
+    private @Nullable ItemStack itemActivationItem = null;
+    private int itemActivationTicks = 0;
 
     private final PlayerKeyState keyState = new PlayerKeyState();
     private @Nullable RenderTarget renderTarget;
@@ -62,6 +73,13 @@ public final class PlayerContext {
     public void ensureSecondaryRenderComponents(Minecraft minecraft, PlayerSlot slot) {
         if (this.levelRenderer == null) {
             this.levelRenderer = RendererRegistry.get().activeBackend().createLevelRenderer(minecraft, slot);
+        }
+        if (this.itemInHandRenderer == null) {
+            this.itemInHandRenderer = new ItemInHandRenderer(
+                    minecraft,
+                    minecraft.getEntityRenderDispatcher(),
+                    minecraft.getItemRenderer()
+            );
         }
         // Share Minecraft's primary ParticleEngine so all vanilla & modded particle sprite atlases
         // loaded during resource reload remain valid without re-running resource reloads.
@@ -105,9 +123,17 @@ public final class PlayerContext {
         cameraEntity = null;
         hitResult = null;
         crosshairPickEntity = null;
+        itemInHandRenderer = null;
         particleEngine = null;
         gui = null;
         screen = null;
+        fov = 1.0f;
+        oldFov = 1.0f;
+        darkenWorldAmount = 0.0f;
+        darkenWorldAmountO = 0.0f;
+        confusionAnimationTick = 0;
+        itemActivationItem = null;
+        itemActivationTicks = 0;
         keyState.clearAll();
     }
 
@@ -137,6 +163,30 @@ public final class PlayerContext {
 
     public @Nullable LevelRenderer levelRenderer() { return levelRenderer; }
     public void setLevelRenderer(@Nullable LevelRenderer levelRenderer) { this.levelRenderer = levelRenderer; }
+
+    public @Nullable ItemInHandRenderer itemInHandRenderer() { return itemInHandRenderer; }
+    public void setItemInHandRenderer(@Nullable ItemInHandRenderer itemInHandRenderer) { this.itemInHandRenderer = itemInHandRenderer; }
+
+    public float fov() { return fov; }
+    public void setFov(float fov) { this.fov = fov; }
+
+    public float oldFov() { return oldFov; }
+    public void setOldFov(float oldFov) { this.oldFov = oldFov; }
+
+    public float darkenWorldAmount() { return darkenWorldAmount; }
+    public void setDarkenWorldAmount(float darkenWorldAmount) { this.darkenWorldAmount = darkenWorldAmount; }
+
+    public float darkenWorldAmountO() { return darkenWorldAmountO; }
+    public void setDarkenWorldAmountO(float darkenWorldAmountO) { this.darkenWorldAmountO = darkenWorldAmountO; }
+
+    public int confusionAnimationTick() { return confusionAnimationTick; }
+    public void setConfusionAnimationTick(int confusionAnimationTick) { this.confusionAnimationTick = confusionAnimationTick; }
+
+    public @Nullable ItemStack itemActivationItem() { return itemActivationItem; }
+    public void setItemActivationItem(@Nullable ItemStack itemActivationItem) { this.itemActivationItem = itemActivationItem; }
+
+    public int itemActivationTicks() { return itemActivationTicks; }
+    public void setItemActivationTicks(int itemActivationTicks) { this.itemActivationTicks = itemActivationTicks; }
 
     public @Nullable ParticleEngine particleEngine() { return particleEngine; }
     public void setParticleEngine(@Nullable ParticleEngine particleEngine) { this.particleEngine = particleEngine; }

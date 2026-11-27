@@ -87,6 +87,11 @@ public final class ControlifyBridge {
         Impl.tickSession(sessionObj, outOfFocus);
     }
 
+    public static void processSessionLook(Object sessionObj, float deltaTicks) {
+        if (!isAvailable() || sessionObj == null) return;
+        Impl.processSessionLook(sessionObj, deltaTicks);
+    }
+
     public static void renderSessionScreenOverlay(Object sessionObj, GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         if (!isAvailable() || sessionObj == null) return;
         Impl.renderSessionScreenOverlay(sessionObj, graphics, mouseX, mouseY, partialTick);
@@ -162,6 +167,10 @@ public final class ControlifyBridge {
 
         static void tickSession(Object sessionObj, boolean outOfFocus) {
             ControlifyMultiplayerApi.get().tickSession((ControlifyPlayerSession) sessionObj, outOfFocus);
+        }
+
+        static void processSessionLook(Object sessionObj, float deltaTicks) {
+            ControlifyMultiplayerApi.get().processSessionLook((ControlifyPlayerSession) sessionObj, deltaTicks);
         }
 
         static void renderSessionScreenOverlay(Object sessionObj, GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {

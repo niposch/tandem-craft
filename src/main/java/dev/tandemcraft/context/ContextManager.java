@@ -14,9 +14,11 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.client.particle.ParticleEngine;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.renderer.ItemInHandRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.network.Connection;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.HitResult;
 import org.jetbrains.annotations.Nullable;
 
@@ -112,9 +114,7 @@ public final class ContextManager {
     }
 
     private static MinecraftSnapshot captureSnapshot(Minecraft mc, MinecraftAccessor acc) {
-        Camera currentCam = mc.gameRenderer != null
-                ? ((GameRendererAccessor) mc.gameRenderer).tandem$getMainCamera()
-                : null;
+        GameRendererAccessor gr = mc.gameRenderer != null ? (GameRendererAccessor) mc.gameRenderer : null;
         return new MinecraftSnapshot(
                 mc.getUser(),
                 mc.player,
@@ -127,7 +127,15 @@ public final class ContextManager {
                 mc.particleEngine,
                 mc.gui,
                 mc.screen,
-                currentCam,
+                gr != null ? gr.tandem$getMainCamera() : null,
+                gr != null ? gr.tandem$getItemInHandRenderer() : null,
+                gr != null ? gr.tandem$getFov() : 1.0f,
+                gr != null ? gr.tandem$getOldFov() : 1.0f,
+                gr != null ? gr.tandem$getDarkenWorldAmount() : 0.0f,
+                gr != null ? gr.tandem$getDarkenWorldAmountO() : 0.0f,
+                gr != null ? gr.tandem$getConfusionAnimationTick() : 0,
+                gr != null ? gr.tandem$getItemActivationItem() : null,
+                gr != null ? gr.tandem$getItemActivationTicks() : 0,
                 acc.tandem$getPendingConnection(),
                 acc.tandem$getMissTime(),
                 acc.tandem$getRightClickDelay()
@@ -148,8 +156,21 @@ public final class ContextManager {
         acc.tandem$setParticleEngine(snap.particleEngine());
         acc.tandem$setGui(snap.gui());
         mc.screen = snap.screen();
-        if (mc.gameRenderer != null && snap.mainCamera() != null) {
-            ((GameRendererAccessor) mc.gameRenderer).tandem$setMainCamera(snap.mainCamera());
+        if (mc.gameRenderer != null) {
+            GameRendererAccessor gr = (GameRendererAccessor) mc.gameRenderer;
+            if (snap.mainCamera() != null) {
+                gr.tandem$setMainCamera(snap.mainCamera());
+            }
+            if (snap.itemInHandRenderer() != null) {
+                gr.tandem$setItemInHandRenderer(snap.itemInHandRenderer());
+            }
+            gr.tandem$setFov(snap.fov());
+            gr.tandem$setOldFov(snap.oldFov());
+            gr.tandem$setDarkenWorldAmount(snap.darkenWorldAmount());
+            gr.tandem$setDarkenWorldAmountO(snap.darkenWorldAmountO());
+            gr.tandem$setConfusionAnimationTick(snap.confusionAnimationTick());
+            gr.tandem$setItemActivationItem(snap.itemActivationItem());
+            gr.tandem$setItemActivationTicks(snap.itemActivationTicks());
         }
         acc.tandem$setPendingConnection(snap.pendingConnection());
         acc.tandem$setMissTime(snap.missTime());
@@ -176,7 +197,18 @@ public final class ContextManager {
         }
         mc.screen = ctx.screen();
         if (mc.gameRenderer != null) {
-            ((GameRendererAccessor) mc.gameRenderer).tandem$setMainCamera(ctx.camera());
+            GameRendererAccessor gr = (GameRendererAccessor) mc.gameRenderer;
+            gr.tandem$setMainCamera(ctx.camera());
+            if (ctx.itemInHandRenderer() != null) {
+                gr.tandem$setItemInHandRenderer(ctx.itemInHandRenderer());
+            }
+            gr.tandem$setFov(ctx.fov());
+            gr.tandem$setOldFov(ctx.oldFov());
+            gr.tandem$setDarkenWorldAmount(ctx.darkenWorldAmount());
+            gr.tandem$setDarkenWorldAmountO(ctx.darkenWorldAmountO());
+            gr.tandem$setConfusionAnimationTick(ctx.confusionAnimationTick());
+            gr.tandem$setItemActivationItem(ctx.itemActivationItem());
+            gr.tandem$setItemActivationTicks(ctx.itemActivationTicks());
         }
         acc.tandem$setPendingConnection(ctx.pendingConnection());
         acc.tandem$setMissTime(ctx.missTime());
@@ -197,6 +229,16 @@ public final class ContextManager {
             ctx.setGui(mc.gui);
         }
         ctx.setScreen(mc.screen);
+        if (mc.gameRenderer != null) {
+            GameRendererAccessor gr = (GameRendererAccessor) mc.gameRenderer;
+            ctx.setFov(gr.tandem$getFov());
+            ctx.setOldFov(gr.tandem$getOldFov());
+            ctx.setDarkenWorldAmount(gr.tandem$getDarkenWorldAmount());
+            ctx.setDarkenWorldAmountO(gr.tandem$getDarkenWorldAmountO());
+            ctx.setConfusionAnimationTick(gr.tandem$getConfusionAnimationTick());
+            ctx.setItemActivationItem(gr.tandem$getItemActivationItem());
+            ctx.setItemActivationTicks(gr.tandem$getItemActivationTicks());
+        }
         ctx.setPendingConnection(acc.tandem$getPendingConnection());
         ctx.setMissTime(acc.tandem$getMissTime());
         ctx.setRightClickDelay(acc.tandem$getRightClickDelay());
@@ -229,6 +271,14 @@ public final class ContextManager {
             @Nullable Gui gui,
             @Nullable Screen screen,
             @Nullable Camera mainCamera,
+            @Nullable ItemInHandRenderer itemInHandRenderer,
+            float fov,
+            float oldFov,
+            float darkenWorldAmount,
+            float darkenWorldAmountO,
+            int confusionAnimationTick,
+            @Nullable ItemStack itemActivationItem,
+            int itemActivationTicks,
             @Nullable Connection pendingConnection,
             int missTime,
             int rightClickDelay

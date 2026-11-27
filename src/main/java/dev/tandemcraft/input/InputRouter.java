@@ -61,6 +61,23 @@ public final class InputRouter {
     }
 
     /**
+     * Applies per-frame smooth camera look (right stick / gyro / touchpad) for secondary players.
+     */
+    public void processSecondaryLook(float deltaTicks) {
+        for (PlayerSlot secondary : SplitSessionManager.get().secondarySlots()) {
+            if (secondary.connectionState() != ConnectionState.CONNECTED || !secondary.isInWorld()) continue;
+            Object controlifySession = secondary.context().controlifySession();
+            if (controlifySession == null) continue;
+
+            try (ContextManager.Scope ignored = ContextManager.push(secondary, false)) {
+                ControlifyBridge.processSessionLook(controlifySession, deltaTicks);
+            } catch (Throwable t) {
+                LOGGER.error("Error processing look input for slot {}", secondary.playerNumber(), t);
+            }
+        }
+    }
+
+    /**
      * Returns true if global GLFW keyboard/mouse events should be delivered to the currently
      * active Minecraft context (i.e. Primary owns KeyboardMouse or split-screen is inactive).
      */
