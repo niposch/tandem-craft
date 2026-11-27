@@ -26,8 +26,8 @@ public final class RendererRegistry {
     private RendererBackend activeBackend;
 
     private RendererRegistry() {
-        registerBackend(new VanillaRendererBackend());
-        registerBackend(new SodiumRendererBackend());
+        backends.add(new VanillaRendererBackend());
+        backends.add(new SodiumRendererBackend());
         selectBestBackend();
     }
 

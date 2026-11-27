@@ -111,29 +111,36 @@ dependencies {
     }
 
     // Sodium (primary Milestone 1 renderer target)
-    // Sodium 0.8 NeoForge ships its mod classes inside META-INF/jarjar/*-mod.jar,
-    // so we extract that inner jar onto compileOnly while keeping the outer jar on runtime.
+    // Sodium 0.8 NeoForge wraps its actual mod jar and Forgified Fabric API modules inside
+    // META-INF/jarjar/*.jar behind a service locator. In ModDevGradle dev runs, passing the outer
+    // jar causes NeoForge's JarSelector to skip the inner mod jar, so we extract all inner jarjar
+    // jars for runtime and expose the inner *-mod.jar for compilation.
     prop("deps.sodium")?.let { sodiumVer ->
         val sodiumOuter = configurations.create("sodiumOuter") {
             isTransitive = false
         }
         dependencies.add(sodiumOuter.name, "maven.modrinth:sodium:$sodiumVer")
 
-        val extractSodiumInnerJar = tasks.register<Copy>("extractSodiumInnerJar") {
+        val extractSodiumInnerJar = tasks.register<Sync>("extractSodiumInnerJar") {
             from(provider {
                 sodiumOuter.files.map { zipTree(it) }
             }) {
-                include("META-INF/jarjar/*sodium*-mod.jar")
+                include("META-INF/jarjar/*.jar")
                 eachFile { path = name }
                 includeEmptyDirs = false
             }
-            into(layout.buildDirectory.dir("tmp/sodium-compile"))
+            into(layout.buildDirectory.dir("tmp/sodium-jars"))
         }
 
-        compileOnly(files(extractSodiumInnerJar.map { task ->
+        val sodiumModJarFiles = files(extractSodiumInnerJar.map { task ->
+            fileTree(task.destinationDir) { include("*sodium*-mod.jar") }
+        })
+        val sodiumAllRuntimeJars = files(extractSodiumInnerJar.map { task ->
             fileTree(task.destinationDir) { include("*.jar") }
-        }))
-        modstitchModLocalRuntime("maven.modrinth:sodium:$sodiumVer")
+        })
+
+        compileOnly(sodiumModJarFiles)
+        modstitchModLocalRuntime(sodiumAllRuntimeJars)
     }
 
     // Unit testing (pure-Java core subsystems: layout math, context stack, state isolation)

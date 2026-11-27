@@ -90,9 +90,9 @@ Every significant product, scope, and architectural decision in **Tandem Craft**
 - **Decision:** Render each active player's world + HUD + Screen into a dedicated offscreen `TextureTarget` (sized to that player's viewport in physical pixels), while spoofing `Window` width/height/guiScaledWidth/guiScaledHeight during that player's render & input pass, then composite all player FBOs through a `RenderOutput` implementation (`SingleWindowSplitOutput` in M1).
 - **Rationale:** Cleanly isolates scissor/viewport state, post-processing, HUD scaling, and inventories per player, and makes future multi-monitor support (`MultiMonitorBlitOutput` via shared-context GLFW windows) a pure `RenderOutput` addition.
 
-## D-014 — Extract Sodium 0.8 NeoForge Inner Jar-in-Jar for Compile Classpath
+## D-014 — Extract Sodium 0.8 NeoForge Inner Jar-in-Jar Modules for Compile & Dev Runtime
 - **Origin:** `[Agent Decision]`
 - **Date:** 2026-11-27
-- **Decision:** Extract `META-INF/jarjar/*sodium*-mod.jar` from the resolved `maven.modrinth:sodium` artifact via a Gradle `extractSodiumInnerJar` task onto `compileOnly`, while keeping the full outer jar on `modstitchModLocalRuntime`.
-- **Rationale:** Sodium 0.8 NeoForge wraps its actual mod classes inside a nested jar-in-jar loaded by `SodiumServiceModLocator` at runtime; extracting it at build time allows direct, type-safe compilation against `SodiumWorldRenderer` and `LevelRendererExtension` without hardcoded local paths.
+- **Decision:** Extract `META-INF/jarjar/*.jar` (`*sodium*-mod.jar` + bundled Forgified Fabric API modules) from the resolved `maven.modrinth:sodium` artifact via a Gradle `extractSodiumInnerJar` `Sync` task, placing `*sodium*-mod.jar` on `compileOnly` and all extracted inner jars on `modstitchModLocalRuntime`.
+- **Rationale:** Sodium 0.8 NeoForge wraps its actual mod jar behind `SodiumServiceModLocator`; in ModDevGradle dev runs, passing the outer jar triggers NeoForge's `JarSelector` to skip the inner mod jar (leaving `SodiumWorldRenderer` unloaded at runtime). Extracting the inner jars gives both type-safe compilation and genuine Sodium 0.8 runtime loading during `runClient`.
 

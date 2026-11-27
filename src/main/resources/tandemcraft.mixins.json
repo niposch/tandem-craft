@@ -7,12 +7,12 @@
     "accessor.KeyMappingAccessor",
     "accessor.MinecraftAccessor",
     "accessor.ServerConnectionListenerAccessor",
+    "core.ChannelMixin",
     "core.ConnectionMixin",
     "core.KeyboardHandlerMixin",
     "core.MinecraftMixin",
     "core.MouseHandlerMixin",
     "core.PauseScreenMixin",
-    "core.SoundEngineMixin",
     "core.TitleScreenMixin",
     "core.WindowMixin"
   ],
