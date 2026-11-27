@@ -92,10 +92,15 @@ stonecutter {
 
 dependencies {
     // Controlify fork (published to mavenLocal from ../Controlify)
+    // Exclude optional compat mods (iris, reeses-sodium-options, etc.) from Controlify's POM
     prop("deps.controlify")?.let { controlifyVer ->
         val fullVer = "$controlifyVer+${stonecutter.current.project}"
-        modstitchModCompileOnly("dev.isxander:controlify:$fullVer")
-        modstitchModLocalRuntime("dev.isxander:controlify:$fullVer")
+        modstitchModCompileOnly("dev.isxander:controlify:$fullVer") {
+            exclude(group = "maven.modrinth")
+        }
+        modstitchModLocalRuntime("dev.isxander:controlify:$fullVer") {
+            exclude(group = "maven.modrinth")
+        }
     }
 
     // YetAnotherConfigLib (required at runtime by Controlify)
