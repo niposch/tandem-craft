@@ -30,9 +30,15 @@
 - **Sibling Dependency (`Controlify` fork):**
   - Located at `../Controlify`.
   - Tandem Craft consumes Controlify's multiplayer API via `mavenLocal()`.
-  - Whenever modifying the Controlify multiplayer API in `../Controlify`, republish with:
+  - Gradle requires **JDK 25** to run Modstitch `0.8.4` (Minecraft compilation uses JDK 21 toolchain automatically).
+  - Whenever modifying the Controlify multiplayer API in `../Controlify`, commit your changes in Controlify first, then republish the single `1.21.1-neoforge` target and restore the Stonecutter VCS tree:
     ```powershell
-    .\gradlew :1.21.1-neoforge:publishToMavenLocal
+    $env:JAVA_HOME = "C:\Program Files\Java\jdk-25.0.2"
+    $env:CI_SINGLE_BUILD = "1.21.1-neoforge:1.21.1"
+    [System.IO.File]::WriteAllText("$PWD\versions\current", "1.21.1-neoforge")
+    .\gradlew.bat "Refresh active project"
+    .\gradlew.bat :1.21.1-neoforge:publishToMavenLocal
+    git checkout -- .
     ```
 - **Target Runtime (Milestone 1):**
   - Minecraft `1.21.1`, NeoForge `21.1.x`

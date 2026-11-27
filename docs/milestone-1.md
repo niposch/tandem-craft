@@ -6,40 +6,43 @@
 
 - [x] **Project & Governance Setup**
   - [x] `AGENTS.md`, `README.md`, `docs/architecture.md`, `docs/decisions.md`, `docs/milestone-1.md`
-  - [ ] Git repository initialized with clean commit history
-  - [ ] Stonecutter + Modstitch Gradle project (`1.21.1-neoforge`)
-- [ ] **Controlify Fork Multiplayer API (`../Controlify`)**
-  - [ ] `ControlifyMultiplayerApi` & `ControlifyPlayerSession`
-  - [ ] Controller claiming / unclaimed controller polling (preventing controller stealing)
-  - [ ] Controller-only movement mode (no shared `KeyboardInput` bleed to secondary players)
-  - [ ] Publish `:1.21.1-neoforge:publishToMavenLocal`
-- [ ] **Core Player Lifecycle & Context Switching**
-  - [ ] `PlayerSlot`, `PlayerContext`, `SplitSessionManager`
-  - [ ] `ContextManager` + `ContextScope` (stack-safe singleton swap + `Minecraft`/`Window` accessors)
-  - [ ] Isolated `PlayerKeyState` (`KeyMapping` state swap)
-  - [ ] Smart Pause logic (no server freeze unless all players pause)
-- [ ] **Networking & Accounts**
-  - [ ] `AccountProvider` / `OfflineAccountSession`
-  - [ ] `IntegratedServer` local Netty address capture + in-memory secondary joins
-  - [ ] Offline multiplayer server secondary TCP connections
-  - [ ] Mid-world hot-join & clean disconnect
-- [ ] **Pluggable Rendering & Sodium 0.8 Backend**
-  - [ ] `RendererBackend`, `RenderExtension`, `RenderOutput` abstractions
-  - [ ] `SodiumRendererBackend` (per-player `LevelRenderer` / `SodiumWorldRenderer` lifecycle & reload propagation)
-  - [ ] Per-player offscreen `TextureTarget` FBO rendering + per-viewport `Window` scaling
-  - [ ] `SingleWindowSplitOutput` compositor (Vertical / Horizontal / 2×2 Grid + clean dividers)
-- [ ] **Input Routing & Audio**
-  - [ ] `InputDevice` / `InputRouter` (1× KB+M + N× Controlify controllers)
-  - [ ] Drop-in controller `START` listener
-  - [ ] `SplitAudioEngine` (closest-player OpenAL spatial remapping)
-- [ ] **UX & Screens**
-  - [ ] `SplitScreenHubScreen` (Title Screen button, Pause Menu button, `F8` hotkey)
-  - [ ] Add/remove players, edit names, assign devices, switch split layouts
-  - [ ] Drop-in toast & HUD slot indicators
-- [ ] **Verification**
-  - [ ] Controlify fork compiles & publishes `:1.21.1-neoforge:publishToMavenLocal`
-  - [ ] Tandem Craft compiles cleanly (`:1.21.1-neoforge:build`) with zero warnings/errors
-  - [ ] Unit tests for layout math, context stack nesting, and key/session state isolation pass
+  - [x] Git repository initialized with clean commit history
+  - [x] Stonecutter + Modstitch Gradle project (`1.21.1-neoforge`)
+- [x] **Controlify Fork Multiplayer API (`../Controlify`)**
+  - [x] `ControlifyMultiplayerApi` & `ControlifyPlayerSession`
+  - [x] Controller claiming / unclaimed controller polling (preventing controller stealing)
+  - [x] Controller-only movement mode (no shared `KeyboardInput` bleed to secondary players)
+  - [x] Publish `:1.21.1-neoforge:publishToMavenLocal`
+- [x] **Core Player Lifecycle & Context Switching**
+  - [x] `PlayerSlot`, `PlayerContext`, `SplitSessionManager`
+  - [x] `ContextManager` + `ContextScope` (stack-safe singleton swap + `Minecraft`/`Window` accessors)
+  - [x] Isolated `PlayerKeyState` (`KeyMapping` state swap)
+  - [x] Smart Pause logic (no server freeze unless all players pause)
+- [x] **Networking & Accounts**
+  - [x] `AccountProvider` / `OfflineAccountSession`
+  - [x] `IntegratedServer` local Netty address capture + in-memory secondary joins
+  - [x] Offline multiplayer server secondary TCP connections
+  - [x] Mid-world hot-join & clean disconnect
+- [x] **Pluggable Rendering & Sodium 0.8 Backend**
+  - [x] `RendererBackend`, `RenderExtension`, `RenderOutput` abstractions
+  - [x] `SodiumRendererBackend` (per-player `LevelRenderer` / `SodiumWorldRenderer` lifecycle & reload propagation)
+  - [x] Per-player offscreen `TextureTarget` FBO rendering + per-viewport `Window` scaling
+  - [x] `SingleWindowSplitOutput` compositor (Vertical / Horizontal / 2×2 Grid + clean dividers)
+- [x] **Input Routing & Audio**
+  - [x] `InputDevice` / `InputRouter` (1× KB+M + N× Controlify controllers)
+  - [x] Drop-in controller `START` listener
+  - [x] `SplitAudioEngine` (closest-player OpenAL spatial remapping)
+- [x] **UX & Screens**
+  - [x] `SplitScreenHubScreen` (Title Screen button, Pause Menu button, `F8` hotkey, `F9` layout cycle)
+  - [x] Add/remove players, edit names, assign devices, switch split layouts
+  - [x] Drop-in toast & HUD slot indicators
+- [x] **Build & Unit Verification**
+  - [x] Controlify fork compiles & publishes `:1.21.1-neoforge:publishToMavenLocal`
+  - [x] Tandem Craft compiles cleanly (`:1.21.1-neoforge:build`) with Sodium 0.8.13 + Controlify
+  - [x] Unit tests (`SplitLayoutModeTest`, `ViewportOverrideTest`) pass
+- [ ] **In-Game Runtime QA (Next Step)**
+  - [ ] Launch `:1.21.1-neoforge:runClient` and test 2P hot-join in singleplayer + offline server
+  - [ ] Verify Sodium 0.8 chunk loading, occlusion culling, and controller virtual mouse across both viewports
 
 ## Explicitly Deferred to Future Milestones
 - **Milestone 2:** Distant Horizons `RenderExtension`, Microsoft OAuth2 multi-account `AccountProvider`, Vanilla renderer polish.

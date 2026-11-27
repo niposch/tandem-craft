@@ -89,3 +89,10 @@ Every significant product, scope, and architectural decision in **Tandem Craft**
 - **Date:** 2026-11-27
 - **Decision:** Render each active player's world + HUD + Screen into a dedicated offscreen `TextureTarget` (sized to that player's viewport in physical pixels), while spoofing `Window` width/height/guiScaledWidth/guiScaledHeight during that player's render & input pass, then composite all player FBOs through a `RenderOutput` implementation (`SingleWindowSplitOutput` in M1).
 - **Rationale:** Cleanly isolates scissor/viewport state, post-processing, HUD scaling, and inventories per player, and makes future multi-monitor support (`MultiMonitorBlitOutput` via shared-context GLFW windows) a pure `RenderOutput` addition.
+
+## D-014 — Extract Sodium 0.8 NeoForge Inner Jar-in-Jar for Compile Classpath
+- **Origin:** `[Agent Decision]`
+- **Date:** 2026-11-27
+- **Decision:** Extract `META-INF/jarjar/*sodium*-mod.jar` from the resolved `maven.modrinth:sodium` artifact via a Gradle `extractSodiumInnerJar` task onto `compileOnly`, while keeping the full outer jar on `modstitchModLocalRuntime`.
+- **Rationale:** Sodium 0.8 NeoForge wraps its actual mod classes inside a nested jar-in-jar loaded by `SodiumServiceModLocator` at runtime; extracting it at build time allows direct, type-safe compilation against `SodiumWorldRenderer` and `LevelRendererExtension` without hardcoded local paths.
+

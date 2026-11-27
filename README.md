@@ -15,23 +15,29 @@
 ## Development Setup
 
 ### Prerequisites
-- **JDK 21** (required for Minecraft 1.21.1 / NeoForge 21.1)
-- Sibling **Controlify** fork at `../Controlify` with the `ControlifyMultiplayerApi` changes published locally:
+- **JDK 25** for running Gradle (required by Modstitch `0.8.4`) + **JDK 21** toolchain (used automatically by Gradle to compile Minecraft 1.21.1 / NeoForge 21.1)
+- Sibling **Controlify** fork at `../Controlify` with the `ControlifyMultiplayerApi` changes published locally (use `CI_SINGLE_BUILD` to avoid configuring all 14 Stonecutter targets):
 
 ```powershell
 cd ..\Controlify
-.\gradlew :1.21.1-neoforge:publishToMavenLocal
+$env:JAVA_HOME = "C:\Program Files\Java\jdk-25.0.2"
+$env:CI_SINGLE_BUILD = "1.21.1-neoforge:1.21.1"
+[System.IO.File]::WriteAllText("$PWD\versions\current", "1.21.1-neoforge")
+.\gradlew.bat "Refresh active project"
+.\gradlew.bat :1.21.1-neoforge:publishToMavenLocal
+git checkout -- .
 ```
 
 ### Building Tandem Craft
 
 ```powershell
 cd ..\tandem-craft
-.\gradlew :1.21.1-neoforge:build
+$env:JAVA_HOME = "C:\Program Files\Java\jdk-25.0.2"
+.\gradlew.bat :1.21.1-neoforge:build
 ```
 
-To launch the dev client (with Sodium + Controlify loaded):
+To launch the dev client (with Sodium 0.8.13 + Controlify loaded):
 
 ```powershell
-.\gradlew :1.21.1-neoforge:runClient
+.\gradlew.bat :1.21.1-neoforge:runClient
 ```
