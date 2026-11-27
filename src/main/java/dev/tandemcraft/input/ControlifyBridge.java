@@ -97,6 +97,11 @@ public final class ControlifyBridge {
         Impl.tickSession(sessionObj, outOfFocus);
     }
 
+    public static void pollFrame() {
+        if (!isAvailable()) return;
+        Impl.pollFrame();
+    }
+
     public static void processSessionLook(Object sessionObj, float deltaTicks) {
         if (!isAvailable() || sessionObj == null) return;
         Impl.processSessionLook(sessionObj, deltaTicks);
@@ -124,6 +129,15 @@ public final class ControlifyBridge {
     ) {
         if (!isAvailable()) return;
         Impl.pushVirtualControllerState(uid, pressedButtons, axes);
+    }
+
+    public static void pushVirtualControllerFrameState(
+            String uid,
+            java.util.Set<String> pressedButtons,
+            java.util.Map<String, Float> axes
+    ) {
+        if (!isAvailable()) return;
+        Impl.pushVirtualControllerFrameState(uid, pressedButtons, axes);
     }
 
     public static void unregisterVirtualController(String uid) {
@@ -216,6 +230,10 @@ public final class ControlifyBridge {
             ControlifyMultiplayerApi.get().tickSession((ControlifyPlayerSession) sessionObj, outOfFocus);
         }
 
+        static void pollFrame() {
+            ControlifyMultiplayerApi.get().pollFrame();
+        }
+
         static void processSessionLook(Object sessionObj, float deltaTicks) {
             ControlifyMultiplayerApi.get().processSessionLook((ControlifyPlayerSession) sessionObj, deltaTicks);
         }
@@ -239,6 +257,14 @@ public final class ControlifyBridge {
                 java.util.Map<String, Float> axes
         ) {
             ControlifyMultiplayerApi.get().pushVirtualControllerState(uid, pressedButtons, axes);
+        }
+
+        static void pushVirtualControllerFrameState(
+                String uid,
+                java.util.Set<String> pressedButtons,
+                java.util.Map<String, Float> axes
+        ) {
+            ControlifyMultiplayerApi.get().pushVirtualControllerFrameState(uid, pressedButtons, axes);
         }
 
         static void unregisterVirtualController(String uid) {

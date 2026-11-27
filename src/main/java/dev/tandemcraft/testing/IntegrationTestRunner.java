@@ -585,10 +585,10 @@ public final class IntegrationTestRunner {
                 } else if (phaseTicks == 3) {
                     pushVirt(VIRT_P2_UID, Set.of(), Map.of());
                 } else if (phaseTicks == 5) {
-                    // Move P2's virtual mouse cursor right using left stick while P1's mouse stays captured
-                    pushVirt(VIRT_P2_UID, Set.of(), Map.of("left_stick_right", 1.0f));
+                    // Move P2's virtual mouse cursor right via live per-frame stick state (without advancing 20 TPS stateNow)
+                    pushVirtFrame(VIRT_P2_UID, Set.of(), Map.of("left_stick_right", 1.0f));
                 } else if (phaseTicks >= 8) {
-                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                    pushVirtFrame(VIRT_P2_UID, Set.of(), Map.of());
                     transitionTo(Phase.TEST_06_MOUSE_ISOLATION_VERIFY);
                 }
             }
@@ -626,7 +626,13 @@ public final class IntegrationTestRunner {
             }
             case TEST_06_MOUSE_ISOLATION_CLOSE_PRESS -> {
                 if (phaseTicks == 1) {
-                    pushVirt(VIRT_P2_UID, Set.of("east"), Map.of());
+                    // Simulate a quick between-tick tap of B (east): pressed and released on render frames
+                    // before the 20 TPS tick snapshot arrives, verifying button press latching never drops taps.
+                    pushVirtFrame(VIRT_P2_UID, Set.of("east"), Map.of());
+                    pushVirtFrame(VIRT_P2_UID, Set.of(), Map.of());
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                } else if (phaseTicks == 2) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
                 } else if (phaseTicks >= 3) {
                     pushVirt(VIRT_P2_UID, Set.of(), Map.of());
                     transitionTo(Phase.TEST_06_MOUSE_ISOLATION_CLEANUP);
@@ -634,6 +640,12 @@ public final class IntegrationTestRunner {
             }
             case TEST_06_MOUSE_ISOLATION_CLEANUP -> {
                 if (phaseTicks < 2) return;
+                boolean closedByLatchedTap = p2Slot.context().screen() == null;
+                recordResult(
+                        "06b_between_tick_button_latch_closes_screen",
+                        closedByLatchedTap,
+                        "p2ScreenAfterLatchedEastTap=" + (p2Slot.context().screen() == null ? "null" : p2Slot.context().screen().getClass().getSimpleName())
+                );
                 clearP2Screen(mc);
                 transitionTo(Phase.TEST_07_FOV_AND_HAND_SETUP);
             }
@@ -1634,6 +1646,10 @@ public final class IntegrationTestRunner {
 
     private void pushVirt(String uid, Set<String> buttons, Map<String, Float> axes) {
         ControlifyBridge.pushVirtualControllerState(uid, buttons, axes);
+    }
+
+    private void pushVirtFrame(String uid, Set<String> buttons, Map<String, Float> axes) {
+        ControlifyBridge.pushVirtualControllerFrameState(uid, buttons, axes);
     }
 
     private void clearP2Screen(Minecraft mc) {

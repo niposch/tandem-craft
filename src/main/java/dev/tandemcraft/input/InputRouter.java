@@ -93,6 +93,7 @@ public final class InputRouter {
         if (!manager.isManagedInWorld()) {
             return;
         }
+        ControlifyBridge.pollFrame();
         Minecraft mc = Minecraft.getInstance();
         for (PlayerSlot slot : manager.slots()) {
             if (!slot.isPrimary() && slot.connectionState() != ConnectionState.CONNECTED) {
