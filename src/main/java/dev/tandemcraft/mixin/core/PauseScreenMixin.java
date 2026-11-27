@@ -36,4 +36,16 @@ public abstract class PauseScreenMixin extends Screen {
                 .bounds(this.width / 2 - 102, this.height / 4 + 144, 204, 20)
                 .build());
     }
+
+    /**
+     * When a secondary player clicks "Save and Quit" / "Disconnect" on their PauseScreen,
+     * cleanly drop out ONLY that secondary player while Player 1 stays in-world.
+     */
+    @Inject(method = "onDisconnect", at = @At("HEAD"), cancellable = true)
+    private void tandem$secondaryLeaveSplitScreen(CallbackInfo ci) {
+        if (ContextManager.isInSecondaryContext()) {
+            SplitSessionManager.get().requestRemoveSlot(ContextManager.currentSlot());
+            ci.cancel();
+        }
+    }
 }

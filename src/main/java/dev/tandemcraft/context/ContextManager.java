@@ -1,13 +1,13 @@
 package dev.tandemcraft.context;
 
 import dev.tandemcraft.input.ControlifyBridge;
-import dev.tandemcraft.mixin.accessor.GameRendererAccessor;
 import dev.tandemcraft.mixin.accessor.MinecraftAccessor;
-import dev.tandemcraft.mixin.accessor.MouseHandlerAccessor;
 import dev.tandemcraft.session.PlayerContext;
 import dev.tandemcraft.session.PlayerSlot;
-import net.minecraft.client.Camera;
+import net.minecraft.client.CameraType;
+import net.minecraft.client.InputType;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.MouseHandler;
 import net.minecraft.client.User;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.screens.Screen;
@@ -15,11 +15,10 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.client.particle.ParticleEngine;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.client.renderer.ItemInHandRenderer;
+import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.network.Connection;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.HitResult;
 import org.jetbrains.annotations.Nullable;
 
@@ -28,7 +27,9 @@ import java.util.Deque;
 
 /**
  * Stack-safe scoped context switcher for Minecraft's {@link Minecraft} singleton.
- * Entering a {@link PlayerSlot} swaps per-player client references, {@link net.minecraft.client.KeyMapping}
+ * Entering a {@link PlayerSlot} swaps whole per-player engines ({@link GameRenderer},
+ * {@link LevelRenderer}, {@link MouseHandler}, {@link Gui}), per-player {@link net.minecraft.client.Options}
+ * flags ({@code cameraType}, {@code hideGui}, {@code smoothCamera}), {@link net.minecraft.client.KeyMapping}
  * states, {@link ViewportOverride} dimensions, and Controlify's active player session.
  */
 public final class ContextManager {
@@ -115,8 +116,6 @@ public final class ContextManager {
     }
 
     private static MinecraftSnapshot captureSnapshot(Minecraft mc, MinecraftAccessor acc) {
-        GameRendererAccessor gr = mc.gameRenderer != null ? (GameRendererAccessor) mc.gameRenderer : null;
-        MouseHandlerAccessor mh = mc.mouseHandler != null ? (MouseHandlerAccessor) mc.mouseHandler : null;
         return new MinecraftSnapshot(
                 mc.getUser(),
                 mc.player,
@@ -125,24 +124,16 @@ public final class ContextManager {
                 mc.cameraEntity,
                 mc.hitResult,
                 mc.crosshairPickEntity,
+                mc.gameRenderer,
                 mc.levelRenderer,
                 mc.particleEngine,
                 mc.gui,
+                mc.mouseHandler,
                 mc.screen,
-                gr != null ? gr.tandem$getMainCamera() : null,
-                gr != null ? gr.tandem$getItemInHandRenderer() : null,
-                gr != null ? gr.tandem$getFov() : 1.0f,
-                gr != null ? gr.tandem$getOldFov() : 1.0f,
-                gr != null ? gr.tandem$getDarkenWorldAmount() : 0.0f,
-                gr != null ? gr.tandem$getDarkenWorldAmountO() : 0.0f,
-                gr != null ? gr.tandem$getConfusionAnimationTick() : 0,
-                gr != null ? gr.tandem$getItemActivationItem() : null,
-                gr != null ? gr.tandem$getItemActivationTicks() : 0,
-                mh != null ? mh.tandem$getXpos() : 0.0,
-                mh != null ? mh.tandem$getYpos() : 0.0,
-                mh != null && mh.tandem$isMouseGrabbed(),
-                mh != null ? mh.tandem$getAccumulatedDX() : 0.0,
-                mh != null ? mh.tandem$getAccumulatedDY() : 0.0,
+                mc.options != null ? mc.options.getCameraType() : CameraType.FIRST_PERSON,
+                mc.options != null && mc.options.hideGui,
+                mc.options != null && mc.options.smoothCamera,
+                acc.tandem$getLastInputType(),
                 acc.tandem$getPendingConnection(),
                 acc.tandem$getMissTime(),
                 acc.tandem$getRightClickDelay()
@@ -159,33 +150,23 @@ public final class ContextManager {
         mc.cameraEntity = snap.cameraEntity();
         mc.hitResult = snap.hitResult();
         mc.crosshairPickEntity = snap.crosshairPickEntity();
+        if (snap.gameRenderer() != null) {
+            acc.tandem$setGameRenderer(snap.gameRenderer());
+        }
         acc.tandem$setLevelRenderer(snap.levelRenderer());
         acc.tandem$setParticleEngine(snap.particleEngine());
         acc.tandem$setGui(snap.gui());
-        mc.screen = snap.screen();
-        if (mc.gameRenderer != null) {
-            GameRendererAccessor gr = (GameRendererAccessor) mc.gameRenderer;
-            if (snap.mainCamera() != null) {
-                gr.tandem$setMainCamera(snap.mainCamera());
-            }
-            if (snap.itemInHandRenderer() != null) {
-                gr.tandem$setItemInHandRenderer(snap.itemInHandRenderer());
-            }
-            gr.tandem$setFov(snap.fov());
-            gr.tandem$setOldFov(snap.oldFov());
-            gr.tandem$setDarkenWorldAmount(snap.darkenWorldAmount());
-            gr.tandem$setDarkenWorldAmountO(snap.darkenWorldAmountO());
-            gr.tandem$setConfusionAnimationTick(snap.confusionAnimationTick());
-            gr.tandem$setItemActivationItem(snap.itemActivationItem());
-            gr.tandem$setItemActivationTicks(snap.itemActivationTicks());
+        if (snap.mouseHandler() != null) {
+            acc.tandem$setMouseHandler(snap.mouseHandler());
         }
-        if (mc.mouseHandler != null) {
-            MouseHandlerAccessor mh = (MouseHandlerAccessor) mc.mouseHandler;
-            mh.tandem$setXpos(snap.mouseX());
-            mh.tandem$setYpos(snap.mouseY());
-            mh.tandem$setMouseGrabbed(snap.mouseGrabbed());
-            mh.tandem$setAccumulatedDX(snap.accumulatedDX());
-            mh.tandem$setAccumulatedDY(snap.accumulatedDY());
+        mc.screen = snap.screen();
+        if (mc.options != null) {
+            mc.options.setCameraType(snap.cameraType());
+            mc.options.hideGui = snap.hideGui();
+            mc.options.smoothCamera = snap.smoothCamera();
+        }
+        if (snap.lastInputType() != null) {
+            acc.tandem$setLastInputType(snap.lastInputType());
         }
         acc.tandem$setPendingConnection(snap.pendingConnection());
         acc.tandem$setMissTime(snap.missTime());
@@ -201,6 +182,9 @@ public final class ContextManager {
         mc.cameraEntity = ctx.cameraEntity() != null ? ctx.cameraEntity() : ctx.player();
         mc.hitResult = ctx.hitResult();
         mc.crosshairPickEntity = ctx.crosshairPickEntity();
+        if (ctx.gameRenderer() != null) {
+            acc.tandem$setGameRenderer(ctx.gameRenderer());
+        }
         if (ctx.levelRenderer() != null) {
             acc.tandem$setLevelRenderer(ctx.levelRenderer());
         }
@@ -210,29 +194,16 @@ public final class ContextManager {
         if (ctx.gui() != null) {
             acc.tandem$setGui(ctx.gui());
         }
+        if (ctx.mouseHandler() != null) {
+            acc.tandem$setMouseHandler(ctx.mouseHandler());
+        }
         mc.screen = ctx.screen();
-        if (mc.gameRenderer != null) {
-            GameRendererAccessor gr = (GameRendererAccessor) mc.gameRenderer;
-            gr.tandem$setMainCamera(ctx.camera());
-            if (ctx.itemInHandRenderer() != null) {
-                gr.tandem$setItemInHandRenderer(ctx.itemInHandRenderer());
-            }
-            gr.tandem$setFov(ctx.fov());
-            gr.tandem$setOldFov(ctx.oldFov());
-            gr.tandem$setDarkenWorldAmount(ctx.darkenWorldAmount());
-            gr.tandem$setDarkenWorldAmountO(ctx.darkenWorldAmountO());
-            gr.tandem$setConfusionAnimationTick(ctx.confusionAnimationTick());
-            gr.tandem$setItemActivationItem(ctx.itemActivationItem());
-            gr.tandem$setItemActivationTicks(ctx.itemActivationTicks());
+        if (mc.options != null) {
+            mc.options.setCameraType(ctx.cameraType());
+            mc.options.hideGui = ctx.hideGui();
+            mc.options.smoothCamera = ctx.smoothCamera();
         }
-        if (mc.mouseHandler != null) {
-            MouseHandlerAccessor mh = (MouseHandlerAccessor) mc.mouseHandler;
-            mh.tandem$setXpos(ctx.mouseX());
-            mh.tandem$setYpos(ctx.mouseY());
-            mh.tandem$setMouseGrabbed(ctx.mouseGrabbed());
-            mh.tandem$setAccumulatedDX(ctx.accumulatedDX());
-            mh.tandem$setAccumulatedDY(ctx.accumulatedDY());
-        }
+        acc.tandem$setLastInputType(ctx.lastInputType());
         acc.tandem$setPendingConnection(ctx.pendingConnection());
         acc.tandem$setMissTime(ctx.missTime());
         acc.tandem$setRightClickDelay(ctx.rightClickDelay());
@@ -248,31 +219,25 @@ public final class ContextManager {
         ctx.setCameraEntity(mc.cameraEntity);
         ctx.setHitResult(mc.hitResult);
         ctx.setCrosshairPickEntity(mc.crosshairPickEntity);
+        if (mc.gameRenderer != null) {
+            ctx.setGameRenderer(mc.gameRenderer);
+        }
         if (mc.levelRenderer != null) {
             ctx.setLevelRenderer(mc.levelRenderer);
         }
         if (mc.gui != null) {
             ctx.setGui(mc.gui);
         }
-        ctx.setScreen(mc.screen);
-        if (mc.gameRenderer != null) {
-            GameRendererAccessor gr = (GameRendererAccessor) mc.gameRenderer;
-            ctx.setFov(gr.tandem$getFov());
-            ctx.setOldFov(gr.tandem$getOldFov());
-            ctx.setDarkenWorldAmount(gr.tandem$getDarkenWorldAmount());
-            ctx.setDarkenWorldAmountO(gr.tandem$getDarkenWorldAmountO());
-            ctx.setConfusionAnimationTick(gr.tandem$getConfusionAnimationTick());
-            ctx.setItemActivationItem(gr.tandem$getItemActivationItem());
-            ctx.setItemActivationTicks(gr.tandem$getItemActivationTicks());
-        }
         if (mc.mouseHandler != null) {
-            MouseHandlerAccessor mh = (MouseHandlerAccessor) mc.mouseHandler;
-            ctx.setMouseX(mh.tandem$getXpos());
-            ctx.setMouseY(mh.tandem$getYpos());
-            ctx.setMouseGrabbed(mh.tandem$isMouseGrabbed());
-            ctx.setAccumulatedDX(mh.tandem$getAccumulatedDX());
-            ctx.setAccumulatedDY(mh.tandem$getAccumulatedDY());
+            ctx.setMouseHandler(mc.mouseHandler);
         }
+        ctx.setScreen(mc.screen);
+        if (mc.options != null) {
+            ctx.setCameraType(mc.options.getCameraType());
+            ctx.setHideGui(mc.options.hideGui);
+            ctx.setSmoothCamera(mc.options.smoothCamera);
+        }
+        ctx.setLastInputType(acc.tandem$getLastInputType());
         ctx.setPendingConnection(acc.tandem$getPendingConnection());
         ctx.setMissTime(acc.tandem$getMissTime());
         ctx.setRightClickDelay(acc.tandem$getRightClickDelay());
@@ -300,24 +265,16 @@ public final class ContextManager {
             @Nullable Entity cameraEntity,
             @Nullable HitResult hitResult,
             @Nullable Entity crosshairPickEntity,
+            @Nullable GameRenderer gameRenderer,
             @Nullable LevelRenderer levelRenderer,
             @Nullable ParticleEngine particleEngine,
             @Nullable Gui gui,
+            @Nullable MouseHandler mouseHandler,
             @Nullable Screen screen,
-            @Nullable Camera mainCamera,
-            @Nullable ItemInHandRenderer itemInHandRenderer,
-            float fov,
-            float oldFov,
-            float darkenWorldAmount,
-            float darkenWorldAmountO,
-            int confusionAnimationTick,
-            @Nullable ItemStack itemActivationItem,
-            int itemActivationTicks,
-            double mouseX,
-            double mouseY,
-            boolean mouseGrabbed,
-            double accumulatedDX,
-            double accumulatedDY,
+            CameraType cameraType,
+            boolean hideGui,
+            boolean smoothCamera,
+            @Nullable InputType lastInputType,
             @Nullable Connection pendingConnection,
             int missTime,
             int rightClickDelay

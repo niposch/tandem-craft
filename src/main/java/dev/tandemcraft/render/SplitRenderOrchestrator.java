@@ -20,6 +20,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fStack;
+import org.lwjgl.opengl.GL11;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -29,7 +30,8 @@ import java.util.List;
  * Orchestrates multi-viewport rendering when split-screen is active:
  * 1. Computes current viewport layout via {@link SplitSessionManager}.
  * 2. Renders each active player's world, HUD, and active Screen into a dedicated offscreen FBO
- *    with scoped {@link ContextManager} + {@link dev.tandemcraft.context.ViewportOverride}.
+ *    using that player's isolated {@link net.minecraft.client.renderer.GameRenderer},
+ *    {@link net.minecraft.client.renderer.LevelRenderer}, and {@link dev.tandemcraft.context.ViewportOverride}.
  * 3. Composites all viewports via the active {@link RenderOutput}.
  */
 public final class SplitRenderOrchestrator {
@@ -39,36 +41,27 @@ public final class SplitRenderOrchestrator {
     private RenderOutput renderOutput = new SingleWindowSplitOutput();
     private boolean renderingSplitFrame = false;
     private PlayerSlot activeRenderingSlot = null;
-    private int lastGameRendererWidth = -1;
-    private int lastGameRendererHeight = -1;
+    private int lastPrimaryGameRendererWidth = -1;
+    private int lastPrimaryGameRendererHeight = -1;
+    private int lastPostRenderViewportWidth = -1;
+    private int lastPostRenderViewportHeight = -1;
     private int renderErrorCount = 0;
     private long splitFramesRendered = 0;
-
-    public int renderErrorCount() {
-        return renderErrorCount;
-    }
-
-    public long splitFramesRendered() {
-        return splitFramesRendered;
-    }
-
-    public int lastGameRendererWidth() {
-        return lastGameRendererWidth;
-    }
-
-    public int lastGameRendererHeight() {
-        return lastGameRendererHeight;
-    }
-
-    public void resetDiagnostics() {
-        renderErrorCount = 0;
-        splitFramesRendered = 0;
-    }
 
     private SplitRenderOrchestrator() {}
 
     public static SplitRenderOrchestrator get() {
         return INSTANCE;
+    }
+
+    public int renderErrorCount() { return renderErrorCount; }
+    public long splitFramesRendered() { return splitFramesRendered; }
+    public int lastPostRenderViewportWidth() { return lastPostRenderViewportWidth; }
+    public int lastPostRenderViewportHeight() { return lastPostRenderViewportHeight; }
+
+    public void resetDiagnostics() {
+        renderErrorCount = 0;
+        splitFramesRendered = 0;
     }
 
     public RenderOutput renderOutput() {
@@ -100,10 +93,11 @@ public final class SplitRenderOrchestrator {
         if (!sessionManager.isSplitScreenActive()) {
             int fullW = minecraft.getWindow().getWidth();
             int fullH = minecraft.getWindow().getHeight();
-            if (lastGameRendererWidth != -1 && (lastGameRendererWidth != fullW || lastGameRendererHeight != fullH)) {
+            if (lastPrimaryGameRendererWidth != -1
+                    && (lastPrimaryGameRendererWidth != fullW || lastPrimaryGameRendererHeight != fullH)) {
                 minecraft.gameRenderer.resize(fullW, fullH);
-                lastGameRendererWidth = -1;
-                lastGameRendererHeight = -1;
+                lastPrimaryGameRendererWidth = -1;
+                lastPrimaryGameRendererHeight = -1;
             }
             return false;
         }
@@ -120,6 +114,7 @@ public final class SplitRenderOrchestrator {
 
         MinecraftAccessor mcAccessor = (MinecraftAccessor) minecraft;
         renderingSplitFrame = true;
+        int[] glViewportBuf = new int[4];
         try {
             // 1. Render every active player into their dedicated offscreen RenderTarget
             for (PlayerSlot slot : slots) {
@@ -134,14 +129,15 @@ public final class SplitRenderOrchestrator {
                 activeRenderingSlot = slot;
                 try (ContextManager.Scope ignored = ContextManager.push(slot, true)) {
                     mcAccessor.tandem$setMainRenderTarget(slotTarget);
-                    // Keep GameRenderer's internal PostChains (including PauseScreen blurEffect!)
-                    // sized to this viewport so blur passes never stretch 2x horizontally.
-                    if (lastGameRendererWidth != rect.width() || lastGameRendererHeight != rect.height()) {
+
+                    if (slot.isPrimary()) {
+                        if (resized || lastPrimaryGameRendererWidth != rect.width() || lastPrimaryGameRendererHeight != rect.height()) {
+                            minecraft.gameRenderer.resize(rect.width(), rect.height());
+                            lastPrimaryGameRendererWidth = rect.width();
+                            lastPrimaryGameRendererHeight = rect.height();
+                        }
+                    } else if (resized) {
                         minecraft.gameRenderer.resize(rect.width(), rect.height());
-                        lastGameRendererWidth = rect.width();
-                        lastGameRendererHeight = rect.height();
-                    } else if (resized && minecraft.levelRenderer != null) {
-                        minecraft.levelRenderer.resize(rect.width(), rect.height());
                     }
 
                     // Keep any open Screen sized to this slot's split GUI dimensions so inventories
@@ -164,7 +160,12 @@ public final class SplitRenderOrchestrator {
                         minecraft.gameRenderer.render(deltaTracker, renderLevel);
                         RendererRegistry.get().notifyAfterViewportWorldRender(slot, deltaTracker);
 
-                        // Re-bind slot FBO & viewport cleanly after GameRenderer/blur passes before overlays
+                        // Capture live GL_VIEWPORT right after GameRenderer.render() (including PauseScreen blur!)
+                        // to verify blur passes never leak full-window viewport dimensions.
+                        GL11.glGetIntegerv(GL11.GL_VIEWPORT, glViewportBuf);
+                        lastPostRenderViewportWidth = glViewportBuf[2];
+                        lastPostRenderViewportHeight = glViewportBuf[3];
+
                         slotTarget.bindWrite(true);
                         RenderSystem.viewport(0, 0, slotTarget.width, slotTarget.height);
                         if (TandemConfig.get().showSlotBadges()) {

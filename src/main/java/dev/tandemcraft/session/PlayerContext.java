@@ -3,9 +3,13 @@ package dev.tandemcraft.session;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.pipeline.TextureTarget;
 import dev.tandemcraft.context.PlayerKeyState;
+import dev.tandemcraft.mixin.accessor.GameRendererAccessor;
+import dev.tandemcraft.mixin.accessor.MouseHandlerAccessor;
 import dev.tandemcraft.render.backend.RendererRegistry;
-import net.minecraft.client.Camera;
+import net.minecraft.client.CameraType;
+import net.minecraft.client.InputType;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.MouseHandler;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -13,18 +17,23 @@ import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.client.particle.ParticleEngine;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.ItemInHandRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.HitResult;
 import org.jetbrains.annotations.Nullable;
 
 /**
  * Isolated per-player client state swapped into {@link Minecraft} during ticks,
  * packet handling, input processing, and viewport rendering.
+ *
+ * <p>Each secondary player owns dedicated {@link GameRenderer}, {@link LevelRenderer},
+ * {@link MouseHandler}, and {@link Gui} instances so per-player rendering, lighting,
+ * FOV, hand animations, blur passes, and cursor state are isolated as whole engines
+ * rather than field-by-field.</p>
  */
 public final class PlayerContext {
     private @Nullable LocalPlayer player;
@@ -37,20 +46,17 @@ public final class PlayerContext {
     private @Nullable Connection pendingConnection;
     private @Nullable ClientPacketListener packetListener;
 
+    private @Nullable GameRenderer gameRenderer;
     private @Nullable LevelRenderer levelRenderer;
-    private @Nullable ItemInHandRenderer itemInHandRenderer;
     private @Nullable ParticleEngine particleEngine;
     private @Nullable Gui gui;
+    private @Nullable MouseHandler mouseHandler;
     private @Nullable Screen screen;
-    private final Camera camera = new Camera();
 
-    private float fov = 1.0f;
-    private float oldFov = 1.0f;
-    private float darkenWorldAmount = 0.0f;
-    private float darkenWorldAmountO = 0.0f;
-    private int confusionAnimationTick = 0;
-    private @Nullable ItemStack itemActivationItem = null;
-    private int itemActivationTicks = 0;
+    private CameraType cameraType = CameraType.FIRST_PERSON;
+    private boolean hideGui = false;
+    private boolean smoothCamera = false;
+    private InputType lastInputType = InputType.NONE;
 
     private final PlayerKeyState keyState = new PlayerKeyState();
     private @Nullable RenderTarget renderTarget;
@@ -58,13 +64,6 @@ public final class PlayerContext {
 
     private int missTime;
     private int rightClickDelay;
-
-    // Isolated per-player mouse cursor state (off-screen by default so P1's OS cursor never highlights P2's slots)
-    private double mouseX = -1000.0;
-    private double mouseY = -1000.0;
-    private boolean mouseGrabbed = true;
-    private double accumulatedDX = 0.0;
-    private double accumulatedDY = 0.0;
 
     public void ensureRenderTarget(int width, int height) {
         int safeW = Math.max(1, width);
@@ -81,12 +80,36 @@ public final class PlayerContext {
         if (this.levelRenderer == null) {
             this.levelRenderer = RendererRegistry.get().activeBackend().createLevelRenderer(minecraft, slot);
         }
-        if (this.itemInHandRenderer == null) {
-            this.itemInHandRenderer = new ItemInHandRenderer(
+        if (this.gameRenderer == null) {
+            ItemInHandRenderer handRenderer = new ItemInHandRenderer(
                     minecraft,
                     minecraft.getEntityRenderDispatcher(),
                     minecraft.getItemRenderer()
             );
+            GameRenderer gr = new GameRenderer(
+                    minecraft,
+                    handRenderer,
+                    minecraft.getResourceManager(),
+                    minecraft.renderBuffers()
+            );
+            // Share Primary's already-compiled shader programs (0ms hot-join; cleared before close())
+            GameRenderer primaryGr = minecraft.gameRenderer;
+            if (primaryGr != null) {
+                gr.blitShader = primaryGr.blitShader;
+                ((GameRendererAccessor) gr).tandem$getShaders().putAll(
+                        ((GameRendererAccessor) primaryGr).tandem$getShaders()
+                );
+            }
+            this.gameRenderer = gr;
+        }
+        if (this.mouseHandler == null) {
+            MouseHandler mh = new MouseHandler(minecraft);
+            MouseHandlerAccessor mha = (MouseHandlerAccessor) mh;
+            // Start off-screen so an unmoved cursor never hovers inventory slots on open
+            mha.tandem$setXpos(-1000.0);
+            mha.tandem$setYpos(-1000.0);
+            mha.tandem$setMouseGrabbed(true);
+            this.mouseHandler = mh;
         }
         // Share Minecraft's primary ParticleEngine so all vanilla & modded particle sprite atlases
         // loaded during resource reload remain valid without re-running resource reloads.
@@ -117,6 +140,15 @@ public final class PlayerContext {
             } catch (Throwable ignored) {}
             levelRenderer = null;
         }
+        if (gameRenderer != null) {
+            try {
+                // Detach Primary's shared shaders before closing so we never free Primary's ShaderInstances!
+                ((GameRendererAccessor) gameRenderer).tandem$getShaders().clear();
+                gameRenderer.blitShader = null;
+                gameRenderer.close();
+            } catch (Throwable ignored) {}
+            gameRenderer = null;
+        }
         if (renderTarget != null) {
             try {
                 renderTarget.destroyBuffers();
@@ -130,17 +162,16 @@ public final class PlayerContext {
         cameraEntity = null;
         hitResult = null;
         crosshairPickEntity = null;
-        itemInHandRenderer = null;
         particleEngine = null;
         gui = null;
+        mouseHandler = null;
         screen = null;
-        fov = 1.0f;
-        oldFov = 1.0f;
-        darkenWorldAmount = 0.0f;
-        darkenWorldAmountO = 0.0f;
-        confusionAnimationTick = 0;
-        itemActivationItem = null;
-        itemActivationTicks = 0;
+        cameraType = CameraType.FIRST_PERSON;
+        hideGui = false;
+        smoothCamera = false;
+        lastInputType = InputType.NONE;
+        missTime = 0;
+        rightClickDelay = 0;
         keyState.clearAll();
     }
 
@@ -168,32 +199,11 @@ public final class PlayerContext {
     public @Nullable ClientPacketListener packetListener() { return packetListener; }
     public void setPacketListener(@Nullable ClientPacketListener packetListener) { this.packetListener = packetListener; }
 
+    public @Nullable GameRenderer gameRenderer() { return gameRenderer; }
+    public void setGameRenderer(@Nullable GameRenderer gameRenderer) { this.gameRenderer = gameRenderer; }
+
     public @Nullable LevelRenderer levelRenderer() { return levelRenderer; }
     public void setLevelRenderer(@Nullable LevelRenderer levelRenderer) { this.levelRenderer = levelRenderer; }
-
-    public @Nullable ItemInHandRenderer itemInHandRenderer() { return itemInHandRenderer; }
-    public void setItemInHandRenderer(@Nullable ItemInHandRenderer itemInHandRenderer) { this.itemInHandRenderer = itemInHandRenderer; }
-
-    public float fov() { return fov; }
-    public void setFov(float fov) { this.fov = fov; }
-
-    public float oldFov() { return oldFov; }
-    public void setOldFov(float oldFov) { this.oldFov = oldFov; }
-
-    public float darkenWorldAmount() { return darkenWorldAmount; }
-    public void setDarkenWorldAmount(float darkenWorldAmount) { this.darkenWorldAmount = darkenWorldAmount; }
-
-    public float darkenWorldAmountO() { return darkenWorldAmountO; }
-    public void setDarkenWorldAmountO(float darkenWorldAmountO) { this.darkenWorldAmountO = darkenWorldAmountO; }
-
-    public int confusionAnimationTick() { return confusionAnimationTick; }
-    public void setConfusionAnimationTick(int confusionAnimationTick) { this.confusionAnimationTick = confusionAnimationTick; }
-
-    public @Nullable ItemStack itemActivationItem() { return itemActivationItem; }
-    public void setItemActivationItem(@Nullable ItemStack itemActivationItem) { this.itemActivationItem = itemActivationItem; }
-
-    public int itemActivationTicks() { return itemActivationTicks; }
-    public void setItemActivationTicks(int itemActivationTicks) { this.itemActivationTicks = itemActivationTicks; }
 
     public @Nullable ParticleEngine particleEngine() { return particleEngine; }
     public void setParticleEngine(@Nullable ParticleEngine particleEngine) { this.particleEngine = particleEngine; }
@@ -201,10 +211,23 @@ public final class PlayerContext {
     public @Nullable Gui gui() { return gui; }
     public void setGui(@Nullable Gui gui) { this.gui = gui; }
 
+    public @Nullable MouseHandler mouseHandler() { return mouseHandler; }
+    public void setMouseHandler(@Nullable MouseHandler mouseHandler) { this.mouseHandler = mouseHandler; }
+
     public @Nullable Screen screen() { return screen; }
     public void setScreen(@Nullable Screen screen) { this.screen = screen; }
 
-    public Camera camera() { return camera; }
+    public CameraType cameraType() { return cameraType; }
+    public void setCameraType(CameraType cameraType) { this.cameraType = cameraType != null ? cameraType : CameraType.FIRST_PERSON; }
+
+    public boolean hideGui() { return hideGui; }
+    public void setHideGui(boolean hideGui) { this.hideGui = hideGui; }
+
+    public boolean smoothCamera() { return smoothCamera; }
+    public void setSmoothCamera(boolean smoothCamera) { this.smoothCamera = smoothCamera; }
+
+    public InputType lastInputType() { return lastInputType; }
+    public void setLastInputType(InputType lastInputType) { this.lastInputType = lastInputType != null ? lastInputType : InputType.NONE; }
 
     public PlayerKeyState keyState() { return keyState; }
 
@@ -219,19 +242,4 @@ public final class PlayerContext {
 
     public int rightClickDelay() { return rightClickDelay; }
     public void setRightClickDelay(int rightClickDelay) { this.rightClickDelay = rightClickDelay; }
-
-    public double mouseX() { return mouseX; }
-    public void setMouseX(double mouseX) { this.mouseX = mouseX; }
-
-    public double mouseY() { return mouseY; }
-    public void setMouseY(double mouseY) { this.mouseY = mouseY; }
-
-    public boolean mouseGrabbed() { return mouseGrabbed; }
-    public void setMouseGrabbed(boolean mouseGrabbed) { this.mouseGrabbed = mouseGrabbed; }
-
-    public double accumulatedDX() { return accumulatedDX; }
-    public void setAccumulatedDX(double accumulatedDX) { this.accumulatedDX = accumulatedDX; }
-
-    public double accumulatedDY() { return accumulatedDY; }
-    public void setAccumulatedDY(double accumulatedDY) { this.accumulatedDY = accumulatedDY; }
 }

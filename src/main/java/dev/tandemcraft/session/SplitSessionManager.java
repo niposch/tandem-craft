@@ -28,6 +28,7 @@ public final class SplitSessionManager {
     private static final SplitSessionManager INSTANCE = new SplitSessionManager();
 
     private final List<PlayerSlot> slots = new ArrayList<>();
+    private final List<PlayerSlot> pendingRemovals = new ArrayList<>();
     private @Nullable WorldConnectionTarget activeTarget;
     private boolean initializedPrimary = false;
 
@@ -152,6 +153,36 @@ public final class SplitSessionManager {
         recomputeLayout();
         LOGGER.info("Removed split-screen player {} ({})", removed.playerNumber(), removed.displayName());
         return true;
+    }
+
+    /**
+     * Schedules a secondary player slot for safe removal outside any active {@link dev.tandemcraft.context.ContextManager} scope.
+     * Used when a secondary player triggers {@code Minecraft.disconnect()} (e.g. clicking "Save and Quit" in PauseScreen).
+     */
+    public void requestRemoveSlot(@Nullable PlayerSlot slot) {
+        if (slot == null || slot.isPrimary()) {
+            return;
+        }
+        if (!pendingRemovals.contains(slot)) {
+            pendingRemovals.add(slot);
+        }
+    }
+
+    /**
+     * Executes any deferred secondary player removals safely between context scopes.
+     */
+    public void processPendingRemovals() {
+        if (pendingRemovals.isEmpty()) {
+            return;
+        }
+        List<PlayerSlot> toRemove = List.copyOf(pendingRemovals);
+        pendingRemovals.clear();
+        for (PlayerSlot slot : toRemove) {
+            int idx = slots.indexOf(slot);
+            if (idx > 0) {
+                removeSecondaryPlayer(idx);
+            }
+        }
     }
 
     public void bindInputDevice(PlayerSlot slot, InputDevice device) {

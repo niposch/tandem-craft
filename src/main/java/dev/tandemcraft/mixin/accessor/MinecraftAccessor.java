@@ -1,10 +1,13 @@
 package dev.tandemcraft.mixin.accessor;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import net.minecraft.client.InputType;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.MouseHandler;
 import net.minecraft.client.User;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.particle.ParticleEngine;
+import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.network.Connection;
 import org.jetbrains.annotations.Nullable;
@@ -17,6 +20,15 @@ public interface MinecraftAccessor {
     @Accessor("user")
     @Mutable
     void tandem$setUser(User user);
+
+    @Accessor("gameRenderer")
+    @Mutable
+    void tandem$setGameRenderer(GameRenderer gameRenderer);
+
+    @Accessor("mouseHandler")
+    @Mutable
+    void tandem$setMouseHandler(MouseHandler mouseHandler);
+
     @Accessor("levelRenderer")
     @Mutable
     void tandem$setLevelRenderer(LevelRenderer levelRenderer);
@@ -52,6 +64,9 @@ public interface MinecraftAccessor {
     @Accessor("rightClickDelay")
     void tandem$setRightClickDelay(int delay);
 
-    @org.spongepowered.asm.mixin.gen.Invoker("handleKeybinds")
-    void tandem$handleKeybinds();
+    @Accessor("lastInputType")
+    InputType tandem$getLastInputType();
+
+    @Accessor("lastInputType")
+    void tandem$setLastInputType(InputType inputType);
 }

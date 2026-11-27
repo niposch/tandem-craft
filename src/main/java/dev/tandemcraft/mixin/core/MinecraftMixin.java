@@ -1,8 +1,8 @@
 package dev.tandemcraft.mixin.core;
 
+import dev.tandemcraft.TandemCraft;
 import dev.tandemcraft.context.ContextManager;
 import dev.tandemcraft.input.InputRouter;
-import dev.tandemcraft.mixin.accessor.GameRendererAccessor;
 import dev.tandemcraft.mixin.accessor.ServerConnectionListenerAccessor;
 import dev.tandemcraft.network.SessionConnector;
 import dev.tandemcraft.network.WorldConnectionTarget;
@@ -14,14 +14,22 @@ import dev.tandemcraft.testing.IntegrationTestMode;
 import dev.tandemcraft.testing.IntegrationTestRunner;
 import io.netty.channel.ChannelFuture;
 import net.minecraft.client.DeltaTracker;
+import net.minecraft.client.KeyboardHandler;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.MouseHandler;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.client.multiplayer.chat.ChatListener;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
+import net.minecraft.client.particle.ParticleEngine;
 import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.texture.TextureManager;
 import net.minecraft.client.server.IntegratedServer;
+import net.minecraft.client.sounds.MusicManager;
+import net.minecraft.client.sounds.SoundManager;
 import net.minecraft.server.network.ServerConnectionListener;
+import net.neoforged.neoforge.client.ClientHooks;
 import org.jetbrains.annotations.Nullable;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -47,6 +55,159 @@ public abstract class MinecraftMixin {
     @Shadow
     private volatile boolean pause;
 
+    /**
+     * Runs vanilla's real {@link Minecraft#tick()} for Primary and then for every connected
+     * in-world secondary player inside their isolated {@link ContextManager} scope.
+     */
+    @Redirect(
+            method = "runTick",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/Minecraft;tick()V"
+            )
+    )
+    private void tandem$tickAllPlayers(Minecraft self) {
+        SplitSessionManager.get().processPendingRemovals();
+
+        // Smart pause enforcement for IntegratedServer when 2+ local players are active
+        if (this.pause && !SplitSessionManager.get().shouldPauseIntegratedServer(true)) {
+            this.pause = false;
+        }
+
+        // 1. Primary player tick (full vanilla tick + global singletons)
+        self.tick();
+
+        // 2. Tick secondary network connections & Controlify controller sessions
+        SessionConnector.get().tickSecondaryConnections();
+        InputRouter.get().tickInputs(self);
+
+        // 3. Run vanilla Minecraft.tick() for every connected in-world secondary player
+        for (PlayerSlot secondary : SplitSessionManager.get().secondarySlots()) {
+            if (secondary.connectionState() != ConnectionState.CONNECTED || !secondary.isInWorld()) {
+                continue;
+            }
+            try (ContextManager.Scope ignored = ContextManager.push(secondary, true)) {
+                self.tick();
+            } catch (Throwable t) {
+                TandemCraft.LOGGER.error("Error ticking secondary player slot {}", secondary.playerNumber(), t);
+            }
+        }
+
+        SplitSessionManager.get().processPendingRemovals();
+
+        // 4. Advance hidden-window automated integration tests when enabled
+        if (IntegrationTestMode.isEnabled()) {
+            IntegrationTestRunner.get().onClientTick(self);
+        }
+    }
+
+    // --- Global-only singletons skipped when Minecraft.tick() runs for secondary players ---
+
+    @Redirect(
+            method = "tick",
+            at = @At(value = "INVOKE", target = "Lnet/neoforged/neoforge/client/ClientHooks;fireClientTickPre()V")
+    )
+    private void tandem$fireClientTickPreOnce() {
+        if (!ContextManager.isInSecondaryContext()) {
+            ClientHooks.fireClientTickPre();
+        }
+    }
+
+    @Redirect(
+            method = "tick",
+            at = @At(value = "INVOKE", target = "Lnet/neoforged/neoforge/client/ClientHooks;fireClientTickPost()V")
+    )
+    private void tandem$fireClientTickPostOnce() {
+        if (!ContextManager.isInSecondaryContext()) {
+            ClientHooks.fireClientTickPost();
+        }
+    }
+
+    @Redirect(
+            method = "tick",
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/texture/TextureManager;tick()V")
+    )
+    private void tandem$tickTexturesOnce(TextureManager textureManager) {
+        if (!ContextManager.isInSecondaryContext()) {
+            textureManager.tick();
+        }
+    }
+
+    @Redirect(
+            method = "tick",
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/client/sounds/MusicManager;tick()V")
+    )
+    private void tandem$tickMusicOnce(MusicManager musicManager) {
+        if (!ContextManager.isInSecondaryContext()) {
+            musicManager.tick();
+        }
+    }
+
+    @Redirect(
+            method = "tick",
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/client/sounds/SoundManager;tick(Z)V")
+    )
+    private void tandem$tickSoundOnce(SoundManager soundManager, boolean isGamePaused) {
+        if (!ContextManager.isInSecondaryContext()) {
+            soundManager.tick(isGamePaused);
+        }
+    }
+
+    @Redirect(
+            method = "tick",
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/client/particle/ParticleEngine;tick()V")
+    )
+    private void tandem$tickParticlesOnce(ParticleEngine particleEngine) {
+        if (!ContextManager.isInSecondaryContext()) {
+            particleEngine.tick();
+        }
+    }
+
+    @Redirect(
+            method = "tick",
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/client/KeyboardHandler;tick()V")
+    )
+    private void tandem$tickKeyboardOnce(KeyboardHandler keyboardHandler) {
+        if (!ContextManager.isInSecondaryContext()) {
+            keyboardHandler.tick();
+        }
+    }
+
+    @Redirect(
+            method = "tick",
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/client/multiplayer/chat/ChatListener;tick()V")
+    )
+    private void tandem$tickChatListenerOnce(ChatListener chatListener) {
+        if (!ContextManager.isInSecondaryContext()) {
+            chatListener.tick();
+        }
+    }
+
+    /**
+     * Allows controller-bound secondary players to continuously break blocks ({@code continueAttack})
+     * without requiring the OS mouse cursor to be grabbed.
+     */
+    @Redirect(
+            method = "handleKeybinds",
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/client/MouseHandler;isMouseGrabbed()Z")
+    )
+    private boolean tandem$allowSecondaryContinuousMining(MouseHandler mouseHandler) {
+        return ContextManager.isInSecondaryContext() || mouseHandler.isMouseGrabbed();
+    }
+
+    /**
+     * Prevents secondary players joining or switching worlds from silencing the host's SoundManager.
+     */
+    @Redirect(
+            method = "updateScreenAndTick",
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/client/sounds/SoundManager;stop()V")
+    )
+    private void tandem$keepSoundOnSecondaryLevelChange(SoundManager soundManager) {
+        if (!ContextManager.isInSecondaryContext()) {
+            soundManager.stop();
+        }
+    }
+
     @Redirect(
             method = "runTick",
             at = @At(
@@ -69,61 +230,6 @@ public abstract class MinecraftMixin {
         }
     }
 
-    @Inject(method = "tick", at = @At("TAIL"))
-    private void tandem$tickSecondaryPlayers(CallbackInfo ci) {
-        Minecraft self = (Minecraft) (Object) this;
-        if (ContextManager.isInSecondaryContext()) {
-            return;
-        }
-
-        // Smart pause enforcement for IntegratedServer when 2+ local players are active
-        if (this.pause && !SplitSessionManager.get().shouldPauseIntegratedServer(true)) {
-            this.pause = false;
-        }
-
-        SessionConnector.get().tickSecondaryConnections();
-        InputRouter.get().tickInputs(self);
-
-        for (PlayerSlot secondary : SplitSessionManager.get().secondarySlots()) {
-            if (secondary.connectionState() != ConnectionState.CONNECTED || !secondary.isInWorld()) {
-                continue;
-            }
-            try (ContextManager.Scope ignored = ContextManager.push(secondary, true)) {
-                if (self.screen != null) {
-                    self.screen.tick();
-                } else {
-                    if (self.gameRenderer != null) {
-                        self.gameRenderer.pick(1.0F);
-                    }
-                    ((dev.tandemcraft.mixin.accessor.MinecraftAccessor) self).tandem$handleKeybinds();
-                }
-                if (self.gameMode != null) {
-                    self.gameMode.tick();
-                }
-                if (self.level != null) {
-                    self.level.tickEntities();
-                    self.level.tick(() -> true);
-                }
-                if (self.levelRenderer != null) {
-                    self.levelRenderer.tick();
-                }
-                if (self.gameRenderer != null) {
-                    GameRendererAccessor gr = (GameRendererAccessor) self.gameRenderer;
-                    gr.tandem$tickFov();
-                    gr.tandem$getMainCamera().tick();
-                    gr.tandem$getItemInHandRenderer().tick();
-                }
-                if (self.gui != null) {
-                    self.gui.tick(false);
-                }
-            }
-        }
-
-        if (IntegrationTestMode.isEnabled()) {
-            IntegrationTestRunner.get().onClientTick(self);
-        }
-    }
-
     @Inject(method = "updateLevelInEngines", at = @At("TAIL"))
     private void tandem$onPrimaryLevelLoaded(@Nullable ClientLevel level, CallbackInfo ci) {
         if (ContextManager.isInSecondaryContext() || level == null) {
@@ -136,11 +242,18 @@ public abstract class MinecraftMixin {
         }
     }
 
-    @Inject(method = "disconnect(Lnet/minecraft/client/gui/screens/Screen;Z)V", at = @At("HEAD"))
-    private void tandem$onPrimaryDisconnect(Screen nextScreen, boolean keepResourcePacks, CallbackInfo ci) {
-        if (!ContextManager.isInSecondaryContext()) {
-            SplitSessionManager.get().onPrimaryWorldLeft();
+    /**
+     * If a secondary player triggers disconnect (e.g. clicks "Save and Quit" / "Disconnect" on their PauseScreen),
+     * cleanly remove ONLY that secondary player instead of shutting down Player 1's world!
+     */
+    @Inject(method = "disconnect(Lnet/minecraft/client/gui/screens/Screen;Z)V", at = @At("HEAD"), cancellable = true)
+    private void tandem$onDisconnect(Screen nextScreen, boolean keepResourcePacks, CallbackInfo ci) {
+        if (ContextManager.isInSecondaryContext()) {
+            SplitSessionManager.get().requestRemoveSlot(ContextManager.currentSlot());
+            ci.cancel();
+            return;
         }
+        SplitSessionManager.get().onPrimaryWorldLeft();
     }
 
     @Inject(method = "resizeDisplay", at = @At("TAIL"))
