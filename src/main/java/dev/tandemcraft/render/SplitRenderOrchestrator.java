@@ -41,6 +41,29 @@ public final class SplitRenderOrchestrator {
     private PlayerSlot activeRenderingSlot = null;
     private int lastGameRendererWidth = -1;
     private int lastGameRendererHeight = -1;
+    private int renderErrorCount = 0;
+    private long splitFramesRendered = 0;
+
+    public int renderErrorCount() {
+        return renderErrorCount;
+    }
+
+    public long splitFramesRendered() {
+        return splitFramesRendered;
+    }
+
+    public int lastGameRendererWidth() {
+        return lastGameRendererWidth;
+    }
+
+    public int lastGameRendererHeight() {
+        return lastGameRendererHeight;
+    }
+
+    public void resetDiagnostics() {
+        renderErrorCount = 0;
+        splitFramesRendered = 0;
+    }
 
     private SplitRenderOrchestrator() {}
 
@@ -150,6 +173,7 @@ public final class SplitRenderOrchestrator {
                         renderControlifyOverlays(minecraft, slot, deltaTracker);
                     }
                 } catch (Throwable t) {
+                    renderErrorCount++;
                     LOGGER.error("Error rendering viewport for player slot {}", slot.playerNumber(), t);
                 } finally {
                     mcAccessor.tandem$setMainRenderTarget(mainTarget);
@@ -166,6 +190,7 @@ public final class SplitRenderOrchestrator {
                 }
             }
             renderOutput.endFrame(slots, mainTarget, totalWidth, totalHeight);
+            splitFramesRendered++;
             return true;
         } finally {
             mcAccessor.tandem$setMainRenderTarget(mainTarget);

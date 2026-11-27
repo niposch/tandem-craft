@@ -10,6 +10,8 @@ import dev.tandemcraft.render.SplitRenderOrchestrator;
 import dev.tandemcraft.session.ConnectionState;
 import dev.tandemcraft.session.PlayerSlot;
 import dev.tandemcraft.session.SplitSessionManager;
+import dev.tandemcraft.testing.IntegrationTestMode;
+import dev.tandemcraft.testing.IntegrationTestRunner;
 import io.netty.channel.ChannelFuture;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
@@ -116,6 +118,10 @@ public abstract class MinecraftMixin {
                 }
             }
         }
+
+        if (IntegrationTestMode.isEnabled()) {
+            IntegrationTestRunner.get().onClientTick(self);
+        }
     }
 
     @Inject(method = "updateLevelInEngines", at = @At("TAIL"))
@@ -140,6 +146,19 @@ public abstract class MinecraftMixin {
     @Inject(method = "resizeDisplay", at = @At("TAIL"))
     private void tandem$onResizeDisplay(CallbackInfo ci) {
         SplitSessionManager.get().recomputeLayout();
+    }
+
+    @Inject(
+            method = "destroy",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Ljava/lang/System;exit(I)V"
+            )
+    )
+    private void tandem$onDestroyExitIntegrationTest(CallbackInfo ci) {
+        if (IntegrationTestMode.isEnabled() && IntegrationTestRunner.get().shouldExitWithFailure()) {
+            System.exit(1);
+        }
     }
 
     private @Nullable WorldConnectionTarget resolveCurrentTarget() {

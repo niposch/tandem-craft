@@ -79,6 +79,17 @@ modstitch {
     moddevgradle {
         prop("deps.neoForge")?.let { neoForgeVersion = it }
         defaultRuns()
+        onEnable {
+            extensions.configure<net.neoforged.moddevgradle.dsl.NeoForgeExtension>("neoForge") {
+                runs {
+                    create("integrationTest") {
+                        client()
+                        gameDirectory.set(layout.projectDirectory.dir("run-test"))
+                        systemProperty("tandemcraft.integrationTest", "true")
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -136,12 +147,56 @@ dependencies {
             into(layout.projectDirectory.dir("run/mods"))
         }
 
+        val syncIntegrationTestMods = tasks.register<Sync>("syncIntegrationTestMods") {
+            from(sodiumOuter)
+            into(layout.projectDirectory.dir("run-test/mods"))
+        }
+
+        val prepareIntegrationTestConfig = tasks.register("prepareIntegrationTestConfig") {
+            dependsOn(syncIntegrationTestMods)
+            val runTestDir = layout.projectDirectory.dir("run-test").asFile
+            doLast {
+                val configDir = runTestDir.resolve("config")
+                configDir.mkdirs()
+                // Disable NeoForge's early splash window so automated tests never pop up a window or steal focus.
+                configDir.resolve("fml.toml").writeText(
+                    """
+                    disableConfigWatcher = false
+                    earlyWindowControl = false
+                    maxThreads = -1
+                    versionCheck = false
+                    disableOptimizedDFU = true
+                    """.trimIndent() + "\n"
+                )
+                // Mute audio, disable pause-on-lost-focus, skip accessibility onboarding, use deterministic 1280x720 viewport.
+                runTestDir.resolve("options.txt").writeText(
+                    """
+                    soundCategory_master:0.0
+                    pauseOnLostFocus:false
+                    onboardAccessibility:false
+                    narrator:0
+                    tutorialStep:none
+                    overrideWidth:1280
+                    overrideHeight:720
+                    renderDistance:4
+                    simulationDistance:4
+                    maxFps:120
+                    fullscreen:false
+                    """.trimIndent() + "\n"
+                )
+            }
+        }
+
         compileOnly(files(extractSodiumInnerJar.map { task ->
             fileTree(task.destinationDir) { include("*.jar") }
         }))
 
         tasks.matching { it.name == "runClient" || it.name == "prepareClientRun" }.configureEach {
             dependsOn(syncDevRuntimeMods)
+        }
+
+        tasks.matching { it.name == "runIntegrationTest" || it.name == "prepareIntegrationTestRun" }.configureEach {
+            dependsOn(prepareIntegrationTestConfig)
         }
     }
 

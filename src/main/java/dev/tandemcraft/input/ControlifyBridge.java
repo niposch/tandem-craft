@@ -102,6 +102,30 @@ public final class ControlifyBridge {
         Impl.renderSessionHudGuide(sessionObj, graphics, partialTick);
     }
 
+    public static InputDevice.ControlifyController registerVirtualController(String uid, String displayName) {
+        if (!isAvailable()) return null;
+        return Impl.registerVirtualController(uid, displayName);
+    }
+
+    public static void pushVirtualControllerState(
+            String uid,
+            java.util.Set<String> pressedButtons,
+            java.util.Map<String, Float> axes
+    ) {
+        if (!isAvailable()) return;
+        Impl.pushVirtualControllerState(uid, pressedButtons, axes);
+    }
+
+    public static void unregisterVirtualController(String uid) {
+        if (!isAvailable()) return;
+        Impl.unregisterVirtualController(uid);
+    }
+
+    public static boolean isVirtualMouseEnabled(Object sessionObj) {
+        if (!isAvailable() || sessionObj == null) return false;
+        return Impl.isVirtualMouseEnabled(sessionObj);
+    }
+
     private static final class Impl {
         static void setMultiplayerMode(boolean enabled) {
             ControlifyMultiplayerApi.get().setMultiplayerMode(enabled);
@@ -179,6 +203,27 @@ public final class ControlifyBridge {
 
         static void renderSessionHudGuide(Object sessionObj, GuiGraphics graphics, float partialTick) {
             ControlifyMultiplayerApi.get().renderSessionHudGuide((ControlifyPlayerSession) sessionObj, graphics, partialTick);
+        }
+
+        static InputDevice.ControlifyController registerVirtualController(String uid, String displayName) {
+            ControllerEntity entity = ControlifyMultiplayerApi.get().registerVirtualController(uid, displayName);
+            return new InputDevice.ControlifyController(entity.uid(), entity.name());
+        }
+
+        static void pushVirtualControllerState(
+                String uid,
+                java.util.Set<String> pressedButtons,
+                java.util.Map<String, Float> axes
+        ) {
+            ControlifyMultiplayerApi.get().pushVirtualControllerState(uid, pressedButtons, axes);
+        }
+
+        static void unregisterVirtualController(String uid) {
+            ControlifyMultiplayerApi.get().unregisterVirtualController(uid);
+        }
+
+        static boolean isVirtualMouseEnabled(Object sessionObj) {
+            return ((ControlifyPlayerSession) sessionObj).virtualMouseHandler().isVirtualMouseEnabled();
         }
     }
 }

@@ -1,0 +1,894 @@
+package dev.tandemcraft.testing;
+
+import dev.tandemcraft.TandemConfig;
+import dev.tandemcraft.context.ContextManager;
+import dev.tandemcraft.input.ControlifyBridge;
+import dev.tandemcraft.input.InputDevice;
+import dev.tandemcraft.mixin.accessor.GameRendererAccessor;
+import dev.tandemcraft.mixin.accessor.KeyMappingAccessor;
+import dev.tandemcraft.mixin.accessor.MouseHandlerAccessor;
+import dev.tandemcraft.render.SplitRenderOrchestrator;
+import dev.tandemcraft.render.backend.RendererRegistry;
+import dev.tandemcraft.session.ConnectionState;
+import dev.tandemcraft.session.PlayerSlot;
+import dev.tandemcraft.session.SplitLayoutMode;
+import dev.tandemcraft.session.SplitSessionManager;
+import dev.tandemcraft.session.ViewportRect;
+import dev.tandemcraft.ui.SplitScreenHubScreen;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.PauseScreen;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraft.client.server.IntegratedServer;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.world.Difficulty;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.level.GameRules;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.LevelSettings;
+import net.minecraft.world.level.WorldDataConfiguration;
+import net.minecraft.world.level.levelgen.WorldOptions;
+import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Stream;
+
+/**
+ * In-Minecraft automated integration test runner.
+ * Activated only when {@code -Dtandemcraft.integrationTest=true} is passed.
+ * Executes a full suite of real singleplayer + Sodium 0.8 + Controlify split-screen scenarios
+ * inside a hidden, unfocused, muted GLFW window so the user's desktop is never disrupted.
+ */
+public final class IntegrationTestRunner {
+    private static final Logger LOGGER = LoggerFactory.getLogger("TandemCraft/IntegrationTest");
+    private static final IntegrationTestRunner INSTANCE = new IntegrationTestRunner();
+    private static final String TEST_WORLD_NAME = "tandem_integration_test";
+    private static final String VIRT_P2_UID = "tandem-virtual-p2";
+    private static final String VIRT_P3_UID = "tandem-virtual-p3";
+    private static final int MAX_TOTAL_TICKS = 2400; // 120s hard safety cap
+
+    private enum Phase {
+        WAIT_TITLE_SCREEN,
+        WAIT_PRIMARY_WORLD,
+        TEST_01_SODIUM_BACKEND,
+        TEST_02_HOT_JOIN_WAIT,
+        TEST_02_HOT_JOIN_VERIFY,
+        TEST_03_VIEWPORT_AND_GUI_SETUP,
+        TEST_03_VIEWPORT_AND_GUI_VERIFY,
+        TEST_04_SMART_PAUSE,
+        TEST_05_P2_PAUSE_CLOSE_PRESS,
+        TEST_05_P2_PAUSE_CLOSE_VERIFY,
+        TEST_05_P2_PAUSE_OPEN_PRESS,
+        TEST_05_P2_PAUSE_OPEN_VERIFY,
+        TEST_05_P2_PAUSE_RECLOSE_PRESS,
+        TEST_05_P2_PAUSE_RECLOSE_VERIFY,
+        TEST_05_P2_INV_OPEN_PRESS,
+        TEST_05_P2_INV_OPEN_VERIFY,
+        TEST_05_P2_INV_CLOSE_PRESS,
+        TEST_05_P2_INV_CLOSE_VERIFY,
+        TEST_05B_P2_PAUSE_OPEN_FOR_CLICK,
+        TEST_05B_P2_PAUSE_CLICK_RESUME,
+        TEST_05B_P2_PAUSE_CLICK_VERIFY,
+        TEST_06_MOUSE_ISOLATION_OPEN_PRESS,
+        TEST_06_MOUSE_ISOLATION_VERIFY,
+        TEST_06_MOUSE_ISOLATION_CLOSE_PRESS,
+        TEST_06_MOUSE_ISOLATION_CLEANUP,
+        TEST_07_FOV_AND_HAND_SETUP,
+        TEST_07_FOV_AND_HAND_VERIFY,
+        TEST_08_P2_MOVEMENT_START,
+        TEST_08_P2_MOVEMENT_VERIFY,
+        TEST_08_P1_MOVEMENT_START,
+        TEST_08_P1_MOVEMENT_VERIFY,
+        TEST_08C_P2_JUMP_ATTACK_START,
+        TEST_08C_P2_JUMP_ATTACK_VERIFY,
+        TEST_09_THREE_PLAYER_JOIN_WAIT,
+        TEST_09_LAYOUT_CYCLE,
+        TEST_09B_HUB_SCREEN_VERIFY,
+        TEST_10_HOT_LEAVE_START,
+        TEST_10_HOT_LEAVE_VERIFY,
+        DISCONNECT_WORLD,
+        WAIT_DISCONNECT_AND_EXIT,
+        FINISHED
+    }
+
+    private record TestResult(String name, boolean passed, String detail) {}
+
+    private final List<TestResult> results = new ArrayList<>();
+    private Phase phase = Phase.WAIT_TITLE_SCREEN;
+    private int totalTicks = 0;
+    private int phaseTicks = 0;
+    private boolean exitWithFailure = false;
+
+    // Shared test state across multi-tick phases
+    private PlayerSlot p2Slot;
+    private PlayerSlot p3Slot;
+    private double p1StartX, p1StartZ, p2StartX, p2StartZ;
+    private double p2StartY;
+    private boolean p2ObservedJump;
+    private boolean p2ObservedSwing;
+    private boolean p1ObservedSwingDuringP2Attack;
+    private float p1StartYaw, p2StartYaw;
+    private int layoutCycleIndex = 0;
+    private static final SplitLayoutMode[] LAYOUTS_TO_TEST = {
+            SplitLayoutMode.AUTO,
+            SplitLayoutMode.VERTICAL,
+            SplitLayoutMode.HORIZONTAL,
+            SplitLayoutMode.GRID_2X2
+    };
+
+    private IntegrationTestRunner() {}
+
+    public static IntegrationTestRunner get() {
+        return INSTANCE;
+    }
+
+    public boolean shouldExitWithFailure() {
+        return exitWithFailure;
+    }
+
+    public void onClientTick(Minecraft mc) {
+        if (phase == Phase.FINISHED) {
+            return;
+        }
+        totalTicks++;
+        phaseTicks++;
+
+        if (totalTicks > MAX_TOTAL_TICKS) {
+            recordResult("global_timeout", false, "Exceeded max test runtime (" + MAX_TOTAL_TICKS + " ticks) in phase " + phase);
+            finishAndExit(mc);
+            return;
+        }
+
+        try {
+            tickStateMachine(mc);
+        } catch (Throwable t) {
+            LOGGER.error("[INTEGRATION ERROR] Uncaught exception in phase {}", phase, t);
+            recordResult("phase_" + phase.name().toLowerCase(), false, "Uncaught exception: " + t);
+            transitionTo(Phase.DISCONNECT_WORLD);
+        }
+    }
+
+    private void tickStateMachine(Minecraft mc) {
+        switch (phase) {
+            case WAIT_TITLE_SCREEN -> {
+                if (mc.getOverlay() == null && mc.screen instanceof TitleScreen && phaseTicks >= 5) {
+                    LOGGER.info("=== STARTING TANDEM CRAFT AUTOMATED INTEGRATION TEST SUITE ===");
+                    deleteWorldDirIfExists(mc);
+                    LevelSettings settings = new LevelSettings(
+                            TEST_WORLD_NAME,
+                            GameType.SURVIVAL,
+                            false,
+                            Difficulty.PEACEFUL,
+                            true,
+                            new GameRules(),
+                            WorldDataConfiguration.DEFAULT
+                    );
+                    WorldOptions options = new WorldOptions(424242L, false, false);
+                    mc.createWorldOpenFlows().createFreshLevel(
+                            TEST_WORLD_NAME,
+                            settings,
+                            options,
+                            registryAccess -> registryAccess.registryOrThrow(Registries.WORLD_PRESET)
+                                    .getHolderOrThrow(WorldPresets.FLAT)
+                                    .value()
+                                    .createWorldDimensions(),
+                            mc.screen
+                    );
+                    transitionTo(Phase.WAIT_PRIMARY_WORLD);
+                }
+            }
+
+            case WAIT_PRIMARY_WORLD -> {
+                if (mc.level != null && mc.player != null && mc.getSingleplayerServer() != null && mc.screen == null) {
+                    if (phaseTicks >= 20) {
+                        transitionTo(Phase.TEST_01_SODIUM_BACKEND);
+                    }
+                } else if (phaseTicks > 600) {
+                    recordResult("primary_world_load", false, "Timed out waiting for Primary player to enter flat world");
+                    finishAndExit(mc);
+                }
+            }
+
+            case TEST_01_SODIUM_BACKEND -> {
+                String backendId = RendererRegistry.get().activeBackend().id();
+                Object primarySodium = getSodiumWorldRenderer(mc.levelRenderer);
+                boolean ok = "sodium".equals(backendId) && primarySodium != null;
+                recordResult(
+                        "01_renderer_backend_is_sodium_08",
+                        ok,
+                        "backend=" + backendId + ", primarySodiumWorldRenderer=" + (primarySodium != null ? primarySodium.getClass().getSimpleName() : "null")
+                );
+
+                // Kick off Test 02: register virtual controller and hot-join P2 mid-world
+                SplitRenderOrchestrator.get().resetDiagnostics();
+                InputDevice.ControlifyController virtP2 = ControlifyBridge.registerVirtualController(VIRT_P2_UID, "Virtual Gamepad P2");
+                if (virtP2 == null) {
+                    recordResult("02_singleplayer_hot_join_and_dual_sodium_renderers", false, "Controlify virtual controller registration returned null");
+                    transitionTo(Phase.DISCONNECT_WORLD);
+                    return;
+                }
+                Optional<PlayerSlot> added = SplitSessionManager.get().addSecondaryPlayer("Player2", virtP2);
+                if (added.isEmpty()) {
+                    recordResult("02_singleplayer_hot_join_and_dual_sodium_renderers", false, "SplitSessionManager.addSecondaryPlayer returned empty");
+                    transitionTo(Phase.DISCONNECT_WORLD);
+                    return;
+                }
+                p2Slot = added.get();
+                transitionTo(Phase.TEST_02_HOT_JOIN_WAIT);
+            }
+
+            case TEST_02_HOT_JOIN_WAIT -> {
+                if (p2Slot.connectionState() == ConnectionState.CONNECTED && p2Slot.isInWorld()) {
+                    transitionTo(Phase.TEST_02_HOT_JOIN_VERIFY);
+                } else if (phaseTicks > 200) {
+                    recordResult("02_singleplayer_hot_join_and_dual_sodium_renderers", false,
+                            "Timed out waiting for P2 connection: state=" + p2Slot.connectionState() + ", inWorld=" + p2Slot.isInWorld());
+                    transitionTo(Phase.DISCONNECT_WORLD);
+                }
+            }
+
+            case TEST_02_HOT_JOIN_VERIFY -> {
+                if (phaseTicks < 10) return; // let 10 ticks & frames render cleanly
+                IntegratedServer server = mc.getSingleplayerServer();
+                int serverPlayers = server != null ? server.getPlayerList().getPlayerCount() : -1;
+                Object p1Sodium = getSodiumWorldRenderer(mc.levelRenderer);
+                Object p2Sodium = getSodiumWorldRenderer(p2Slot.context().levelRenderer());
+                int renderErrors = SplitRenderOrchestrator.get().renderErrorCount();
+                long frames = SplitRenderOrchestrator.get().splitFramesRendered();
+
+                boolean distinctContexts = mc.level != p2Slot.context().level()
+                        && mc.player != p2Slot.context().player()
+                        && mc.levelRenderer != p2Slot.context().levelRenderer()
+                        && p1Sodium != null && p2Sodium != null && p1Sodium != p2Sodium;
+                boolean ok = SplitSessionManager.get().isSplitScreenActive()
+                        && serverPlayers == 2
+                        && distinctContexts
+                        && renderErrors == 0
+                        && frames >= 3;
+                recordResult(
+                        "02_singleplayer_hot_join_and_dual_sodium_renderers",
+                        ok,
+                        String.format("serverPlayers=%d, distinctContexts=%s, p1Sodium!=p2Sodium=%s, renderErrors=%d, frames=%d",
+                                serverPlayers, distinctContexts, (p1Sodium != null && p1Sodium != p2Sodium), renderErrors, frames)
+                );
+                transitionTo(Phase.TEST_03_VIEWPORT_AND_GUI_SETUP);
+            }
+
+            case TEST_03_VIEWPORT_AND_GUI_SETUP -> {
+                mc.setScreen(new InventoryScreen(mc.player));
+                try (ContextManager.Scope ignored = ContextManager.push(p2Slot, true)) {
+                    mc.setScreen(new PauseScreen(true));
+                }
+                transitionTo(Phase.TEST_03_VIEWPORT_AND_GUI_VERIFY);
+            }
+
+            case TEST_03_VIEWPORT_AND_GUI_VERIFY -> {
+                if (phaseTicks < 5) return;
+                PlayerSlot p1Slot = SplitSessionManager.get().primarySlot();
+                ViewportRect p1Rect = p1Slot.viewportRect();
+                ViewportRect p2Rect = p2Slot.viewportRect();
+                int fullWidth = mc.getWindow().getWidth();
+                int fullGuiW = mc.getWindow().getGuiScaledWidth();
+                int p1ScreenW = mc.screen != null ? mc.screen.width : -1;
+                int p2ScreenW = p2Slot.context().screen() != null ? p2Slot.context().screen().width : -1;
+                int lastGrW = SplitRenderOrchestrator.get().lastGameRendererWidth();
+                int renderErrors = SplitRenderOrchestrator.get().renderErrorCount();
+
+                boolean viewportsHalf = p1Rect != null && p2Rect != null
+                        && p1Rect.width() < fullWidth && p2Rect.width() < fullWidth
+                        && Math.abs(p1Rect.width() - p2Rect.width()) <= 2;
+                boolean screensSizedToHalf = p1ScreenW > 0 && p1ScreenW < fullGuiW
+                        && p2ScreenW > 0 && p2ScreenW < fullGuiW
+                        && Math.abs(p1ScreenW - p2ScreenW) <= 2;
+                boolean grMatchesViewport = p2Rect != null && lastGrW == p2Rect.width();
+
+                boolean ok = viewportsHalf && screensSizedToHalf && grMatchesViewport && renderErrors == 0;
+                recordResult(
+                        "03_viewport_layout_and_screen_auto_resize",
+                        ok,
+                        String.format("fullW=%d, p1Rect=%s, p2Rect=%s, fullGuiW=%d, p1ScreenW=%d, p2ScreenW=%d, lastGrW=%d, renderErrors=%d",
+                                fullWidth, p1Rect, p2Rect, fullGuiW, p1ScreenW, p2ScreenW, lastGrW, renderErrors)
+                );
+                transitionTo(Phase.TEST_04_SMART_PAUSE);
+            }
+
+            case TEST_04_SMART_PAUSE -> {
+                // Currently P1 has InventoryScreen (not PauseScreen), P2 has PauseScreen
+                boolean notPausedWhenOnlyP2Paused = !mc.isPaused()
+                        && !SplitSessionManager.get().shouldPauseIntegratedServer(false);
+                // If P1 also wants pause while P2 has PauseScreen, Smart Pause SHOULD allow pausing
+                boolean pausesWhenBothPaused = SplitSessionManager.get().shouldPauseIntegratedServer(true);
+                // Close P1's InventoryScreen so P1 is cleanly in-world
+                mc.setScreen(null);
+                boolean ok = notPausedWhenOnlyP2Paused && pausesWhenBothPaused;
+                recordResult(
+                        "04_smart_pause_keeps_server_running",
+                        ok,
+                        String.format("notPausedWhenOnlyP2Paused=%s, pausesWhenBothPaused=%s",
+                                notPausedWhenOnlyP2Paused, pausesWhenBothPaused)
+                );
+                // Keep P2's PauseScreen open for Test 05!
+                transitionTo(Phase.TEST_05_P2_PAUSE_CLOSE_PRESS);
+            }
+
+            // --- TEST 05: P2 PauseScreen & InventoryScreen open/close via virtual controller ---
+            case TEST_05_P2_PAUSE_CLOSE_PRESS -> {
+                if (phaseTicks == 1) {
+                    pushVirt(VIRT_P2_UID, Set.of("east"), Map.of()); // B / GUI_BACK press
+                } else if (phaseTicks == 2) {
+                    pushVirt(VIRT_P2_UID, Set.of("east"), Map.of()); // hold 1 tick
+                } else if (phaseTicks >= 3) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of()); // release -> JUST_RELEASED
+                    transitionTo(Phase.TEST_05_P2_PAUSE_CLOSE_VERIFY);
+                }
+            }
+            case TEST_05_P2_PAUSE_CLOSE_VERIFY -> {
+                if (phaseTicks == 1) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                    return;
+                }
+                if (p2Slot.context().screen() != null) {
+                    recordResult("05_p2_pause_and_inventory_open_close_via_controller", false,
+                            "Step 1 failed: pressing B (east) did not close P2 PauseScreen; screen=" + p2Slot.context().screen().getClass().getSimpleName());
+                    clearP2Screen(mc);
+                    transitionTo(Phase.TEST_06_MOUSE_ISOLATION_OPEN_PRESS);
+                    return;
+                }
+                transitionTo(Phase.TEST_05_P2_PAUSE_OPEN_PRESS);
+            }
+            case TEST_05_P2_PAUSE_OPEN_PRESS -> {
+                if (phaseTicks == 1) {
+                    pushVirt(VIRT_P2_UID, Set.of("start"), Map.of()); // PAUSE
+                } else if (phaseTicks == 2) {
+                    pushVirt(VIRT_P2_UID, Set.of("start"), Map.of());
+                } else if (phaseTicks >= 3) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                    transitionTo(Phase.TEST_05_P2_PAUSE_OPEN_VERIFY);
+                }
+            }
+            case TEST_05_P2_PAUSE_OPEN_VERIFY -> {
+                if (phaseTicks == 1) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                    return;
+                }
+                if (!(p2Slot.context().screen() instanceof PauseScreen)) {
+                    recordResult("05_p2_pause_and_inventory_open_close_via_controller", false,
+                            "Step 2 failed: pressing Start did not open P2 PauseScreen; screen=" + p2Slot.context().screen());
+                    clearP2Screen(mc);
+                    transitionTo(Phase.TEST_06_MOUSE_ISOLATION_OPEN_PRESS);
+                    return;
+                }
+                transitionTo(Phase.TEST_05_P2_PAUSE_RECLOSE_PRESS);
+            }
+            case TEST_05_P2_PAUSE_RECLOSE_PRESS -> {
+                if (phaseTicks == 1) {
+                    pushVirt(VIRT_P2_UID, Set.of("east"), Map.of()); // B / GUI_BACK
+                } else if (phaseTicks == 2) {
+                    pushVirt(VIRT_P2_UID, Set.of("east"), Map.of());
+                } else if (phaseTicks >= 3) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                    transitionTo(Phase.TEST_05_P2_PAUSE_RECLOSE_VERIFY);
+                }
+            }
+            case TEST_05_P2_PAUSE_RECLOSE_VERIFY -> {
+                if (phaseTicks == 1) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                    return;
+                }
+                if (p2Slot.context().screen() != null) {
+                    recordResult("05_p2_pause_and_inventory_open_close_via_controller", false,
+                            "Step 3 failed: pressing B did not close controller-opened P2 PauseScreen; screen=" + p2Slot.context().screen());
+                    clearP2Screen(mc);
+                    transitionTo(Phase.TEST_06_MOUSE_ISOLATION_OPEN_PRESS);
+                    return;
+                }
+                transitionTo(Phase.TEST_05_P2_INV_OPEN_PRESS);
+            }
+            case TEST_05_P2_INV_OPEN_PRESS -> {
+                if (phaseTicks == 1) {
+                    pushVirt(VIRT_P2_UID, Set.of("north"), Map.of()); // Y / INVENTORY
+                } else if (phaseTicks == 2) {
+                    pushVirt(VIRT_P2_UID, Set.of("north"), Map.of());
+                } else if (phaseTicks >= 3) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                    transitionTo(Phase.TEST_05_P2_INV_OPEN_VERIFY);
+                }
+            }
+            case TEST_05_P2_INV_OPEN_VERIFY -> {
+                if (phaseTicks == 1) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                    return;
+                }
+                if (phaseTicks < 3) return;
+                boolean isInv = p2Slot.context().screen() instanceof InventoryScreen;
+                boolean vmouseOn = ControlifyBridge.isVirtualMouseEnabled(p2Slot.context().controlifySession());
+                if (!isInv || !vmouseOn) {
+                    recordResult("05_p2_pause_and_inventory_open_close_via_controller", false,
+                            "Step 4 failed: pressing Y (north) open inventory -> isInv=" + isInv + ", vmouseEnabled=" + vmouseOn
+                                    + ", screen=" + p2Slot.context().screen());
+                    clearP2Screen(mc);
+                    transitionTo(Phase.TEST_06_MOUSE_ISOLATION_OPEN_PRESS);
+                    return;
+                }
+                transitionTo(Phase.TEST_05_P2_INV_CLOSE_PRESS);
+            }
+            case TEST_05_P2_INV_CLOSE_PRESS -> {
+                if (phaseTicks == 1) {
+                    pushVirt(VIRT_P2_UID, Set.of("east"), Map.of()); // B / GUI_BACK
+                } else if (phaseTicks == 2) {
+                    pushVirt(VIRT_P2_UID, Set.of("east"), Map.of());
+                } else if (phaseTicks >= 3) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                    transitionTo(Phase.TEST_05_P2_INV_CLOSE_VERIFY);
+                }
+            }
+            case TEST_05_P2_INV_CLOSE_VERIFY -> {
+                if (phaseTicks == 1) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                    return;
+                }
+                boolean closed = p2Slot.context().screen() == null;
+                boolean vmouseOff = !ControlifyBridge.isVirtualMouseEnabled(p2Slot.context().controlifySession());
+                recordResult(
+                        "05_p2_pause_and_inventory_open_close_via_controller",
+                        closed && vmouseOff,
+                        String.format("Pause close->open->close + Inventory open->vmouse->close: closed=%s, vmouseOff=%s, screen=%s",
+                                closed, vmouseOff, p2Slot.context().screen())
+                );
+                clearP2Screen(mc);
+                // Kick off Test 05b: Open PauseScreen on P2 and click focused "Back to Game" button with A (south / GUI_PRESS)
+                transitionTo(Phase.TEST_05B_P2_PAUSE_OPEN_FOR_CLICK);
+            }
+
+            case TEST_05B_P2_PAUSE_OPEN_FOR_CLICK -> {
+                if (phaseTicks == 1) {
+                    pushVirt(VIRT_P2_UID, Set.of("start"), Map.of());
+                } else if (phaseTicks == 2) {
+                    pushVirt(VIRT_P2_UID, Set.of("start"), Map.of());
+                } else if (phaseTicks == 3) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                } else if (phaseTicks == 4) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                } else if (phaseTicks >= 5) {
+                    if (!(p2Slot.context().screen() instanceof PauseScreen)) {
+                        recordResult("05b_p2_pause_screen_button_click_via_controller", false,
+                                "Failed to open PauseScreen before A-button click; screen=" + p2Slot.context().screen());
+                        clearP2Screen(mc);
+                        transitionTo(Phase.TEST_06_MOUSE_ISOLATION_OPEN_PRESS);
+                        return;
+                    }
+                    transitionTo(Phase.TEST_05B_P2_PAUSE_CLICK_RESUME);
+                }
+            }
+            case TEST_05B_P2_PAUSE_CLICK_RESUME -> {
+                if (phaseTicks == 1) {
+                    pushVirt(VIRT_P2_UID, Set.of("south"), Map.of()); // A / GUI_PRESS on focused Back to Game
+                } else if (phaseTicks == 2) {
+                    pushVirt(VIRT_P2_UID, Set.of("south"), Map.of());
+                } else if (phaseTicks >= 3) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of()); // release -> JUST_RELEASED triggers button press
+                    transitionTo(Phase.TEST_05B_P2_PAUSE_CLICK_VERIFY);
+                }
+            }
+            case TEST_05B_P2_PAUSE_CLICK_VERIFY -> {
+                if (phaseTicks == 1) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                    return;
+                }
+                boolean closed = p2Slot.context().screen() == null;
+                recordResult(
+                        "05b_p2_pause_screen_button_click_via_controller",
+                        closed,
+                        "Pressing A (south) on PauseScreen 'Back to Game' -> screen=" + p2Slot.context().screen()
+                );
+                clearP2Screen(mc);
+                transitionTo(Phase.TEST_06_MOUSE_ISOLATION_OPEN_PRESS);
+            }
+
+            // --- TEST 06: Mouse cursor & grab isolation between P1 and P2 InventoryScreen ---
+            case TEST_06_MOUSE_ISOLATION_OPEN_PRESS -> {
+                if (phaseTicks == 1) {
+                    MouseHandlerAccessor mh = (MouseHandlerAccessor) mc.mouseHandler;
+                    mh.tandem$setMouseGrabbed(true);
+                    mh.tandem$setXpos(222.0);
+                    mh.tandem$setYpos(188.0);
+                    pushVirt(VIRT_P2_UID, Set.of("north"), Map.of()); // Open P2 inventory via controller
+                } else if (phaseTicks == 3) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                } else if (phaseTicks == 5) {
+                    // Move P2's virtual mouse cursor right using left stick while P1's mouse stays captured
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of("left_stick_right", 1.0f));
+                } else if (phaseTicks >= 8) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                    transitionTo(Phase.TEST_06_MOUSE_ISOLATION_VERIFY);
+                }
+            }
+            case TEST_06_MOUSE_ISOLATION_VERIFY -> {
+                if (phaseTicks < 4) return;
+                MouseHandlerAccessor mh = (MouseHandlerAccessor) mc.mouseHandler;
+                boolean p1StillGrabbed = mh.tandem$isMouseGrabbed();
+                double p1X = mh.tandem$getXpos();
+                double p1Y = mh.tandem$getYpos();
+
+                double p2X, p2Y;
+                boolean p2Grabbed;
+                try (ContextManager.Scope ignored = ContextManager.push(p2Slot, true)) {
+                    p2X = mh.tandem$getXpos();
+                    p2Y = mh.tandem$getYpos();
+                    p2Grabbed = mh.tandem$isMouseGrabbed();
+                }
+
+                boolean p1Unchanged = p1StillGrabbed && Math.abs(p1X - 222.0) < 0.01 && Math.abs(p1Y - 188.0) < 0.01;
+                boolean p2Isolated = (Math.abs(p2X - 222.0) > 1.0 || Math.abs(p2Y - 188.0) > 1.0) && !p2Grabbed;
+                boolean p2HasInv = p2Slot.context().screen() instanceof InventoryScreen;
+                boolean ok = p1Unchanged && p2Isolated && p2HasInv;
+                recordResult(
+                        "06_mouse_cursor_and_grab_isolation",
+                        ok,
+                        String.format("p1=(grab=%s, %.1f, %.1f), p2=(grab=%s, %.1f, %.1f, inv=%s)",
+                                p1StillGrabbed, p1X, p1Y, p2Grabbed, p2X, p2Y, p2HasInv)
+                );
+                transitionTo(Phase.TEST_06_MOUSE_ISOLATION_CLOSE_PRESS);
+            }
+            case TEST_06_MOUSE_ISOLATION_CLOSE_PRESS -> {
+                if (phaseTicks == 1) {
+                    pushVirt(VIRT_P2_UID, Set.of("east"), Map.of());
+                } else if (phaseTicks >= 3) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                    transitionTo(Phase.TEST_06_MOUSE_ISOLATION_CLEANUP);
+                }
+            }
+            case TEST_06_MOUSE_ISOLATION_CLEANUP -> {
+                if (phaseTicks < 2) return;
+                clearP2Screen(mc);
+                transitionTo(Phase.TEST_07_FOV_AND_HAND_SETUP);
+            }
+
+            // --- TEST 07: FOV, hand swing, and key state isolation ---
+            case TEST_07_FOV_AND_HAND_SETUP -> {
+                if (phaseTicks == 1) {
+                    mc.player.setSprinting(true);
+                    mc.player.swing(InteractionHand.MAIN_HAND);
+                    mc.options.keyAttack.setDown(true);
+                    ((KeyMappingAccessor) mc.options.keyAttack).tandem$setClickCount(1);
+                    mc.options.keyUp.setDown(true);
+                } else if (phaseTicks >= 8) {
+                    transitionTo(Phase.TEST_07_FOV_AND_HAND_VERIFY);
+                }
+            }
+            case TEST_07_FOV_AND_HAND_VERIFY -> {
+                GameRendererAccessor gr = (GameRendererAccessor) mc.gameRenderer;
+                float p1Fov = gr.tandem$getFov();
+                float p2Fov = p2Slot.context().fov();
+                boolean p2Swinging = p2Slot.context().player().swinging;
+                boolean distinctHandRenderers = gr.tandem$getItemInHandRenderer() != p2Slot.context().itemInHandRenderer();
+
+                boolean p2KeyAttackIsolated;
+                boolean p2KeyUpIsolated;
+                try (ContextManager.Scope ignored = ContextManager.push(p2Slot, false)) {
+                    p2KeyAttackIsolated = !mc.options.keyAttack.isDown()
+                            && ((KeyMappingAccessor) mc.options.keyAttack).tandem$getClickCount() == 0;
+                    p2KeyUpIsolated = !mc.options.keyUp.isDown();
+                }
+
+                // Release P1 inputs
+                mc.player.setSprinting(false);
+                mc.options.keyAttack.setDown(false);
+                ((KeyMappingAccessor) mc.options.keyAttack).tandem$setClickCount(0);
+                mc.options.keyUp.setDown(false);
+
+                boolean ok = p1Fov > 1.005f
+                        && Math.abs(p2Fov - 1.0f) < 0.005f
+                        && !p2Swinging
+                        && distinctHandRenderers
+                        && p2KeyAttackIsolated
+                        && p2KeyUpIsolated;
+                recordResult(
+                        "07_fov_hand_and_key_state_isolation",
+                        ok,
+                        String.format("p1Fov=%.4f, p2Fov=%.4f, p2Swinging=%s, distinctHand=%s, p2KeysIsolated=(%s,%s)",
+                                p1Fov, p2Fov, p2Swinging, distinctHandRenderers, p2KeyAttackIsolated, p2KeyUpIsolated)
+                );
+                transitionTo(Phase.TEST_08_P2_MOVEMENT_START);
+            }
+
+            // --- TEST 08: P2 virtual controller movement & look isolation ---
+            case TEST_08_P2_MOVEMENT_START -> {
+                if (phaseTicks == 1) {
+                    // Wait a tick for P1 velocity to settle, record starting poses
+                    mc.player.setDeltaMovement(0, mc.player.getDeltaMovement().y, 0);
+                    p2Slot.context().player().setDeltaMovement(0, p2Slot.context().player().getDeltaMovement().y, 0);
+                } else if (phaseTicks == 3) {
+                    p1StartX = mc.player.getX();
+                    p1StartZ = mc.player.getZ();
+                    p1StartYaw = mc.player.getYRot();
+                    p2StartX = p2Slot.context().player().getX();
+                    p2StartZ = p2Slot.context().player().getZ();
+                    p2StartYaw = p2Slot.context().player().getYRot();
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of(
+                            "left_stick_up", 1.0f,
+                            "right_stick_right", 1.0f
+                    ));
+                } else if (phaseTicks >= 18) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                    transitionTo(Phase.TEST_08_P2_MOVEMENT_VERIFY);
+                }
+            }
+            case TEST_08_P2_MOVEMENT_VERIFY -> {
+                double p1Dist = Math.hypot(mc.player.getX() - p1StartX, mc.player.getZ() - p1StartZ);
+                float p1DeltaYaw = Math.abs(mc.player.getYRot() - p1StartYaw);
+                double p2Dist = Math.hypot(p2Slot.context().player().getX() - p2StartX, p2Slot.context().player().getZ() - p2StartZ);
+                float p2DeltaYaw = Math.abs(p2Slot.context().player().getYRot() - p2StartYaw);
+
+                boolean ok = p2Dist > 0.2 && p2DeltaYaw > 5.0f && p1Dist < 0.05 && p1DeltaYaw < 0.05f;
+                recordResult(
+                        "08_p2_movement_and_look_isolation",
+                        ok,
+                        String.format("p2Moved=%.3f, p2DeltaYaw=%.2f, p1Moved=%.3f, p1DeltaYaw=%.2f",
+                                p2Dist, p2DeltaYaw, p1Dist, p1DeltaYaw)
+                );
+                transitionTo(Phase.TEST_08_P1_MOVEMENT_START);
+            }
+            case TEST_08_P1_MOVEMENT_START -> {
+                if (phaseTicks == 1) {
+                    // Push another empty controller frame and face P1 away from P2 so P1 cannot physically bump P2
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                    mc.player.setYRot(180.0f);
+                    p2Slot.context().player().setDeltaMovement(0, p2Slot.context().player().getDeltaMovement().y, 0);
+                } else if (phaseTicks == 6) {
+                    p1StartX = mc.player.getX();
+                    p1StartZ = mc.player.getZ();
+                    p2StartX = p2Slot.context().player().getX();
+                    p2StartZ = p2Slot.context().player().getZ();
+                    mc.options.keyUp.setDown(true);
+                } else if (phaseTicks >= 18) {
+                    mc.options.keyUp.setDown(false);
+                    transitionTo(Phase.TEST_08_P1_MOVEMENT_VERIFY);
+                }
+            }
+            case TEST_08_P1_MOVEMENT_VERIFY -> {
+                double p1Dist = Math.hypot(mc.player.getX() - p1StartX, mc.player.getZ() - p1StartZ);
+                double p2Dist = Math.hypot(p2Slot.context().player().getX() - p2StartX, p2Slot.context().player().getZ() - p2StartZ);
+                float p2ForwardImpulse = p2Slot.context().player().input.forwardImpulse;
+                boolean ok = p1Dist > 0.2 && p2Dist < 0.05 && Math.abs(p2ForwardImpulse) < 0.001f;
+                recordResult(
+                        "08b_p1_keyboard_movement_does_not_move_p2",
+                        ok,
+                        String.format("p1Moved=%.3f, p2Moved=%.3f, p2ForwardImpulse=%.3f", p1Dist, p2Dist, p2ForwardImpulse)
+                );
+
+                transitionTo(Phase.TEST_08C_P2_JUMP_ATTACK_START);
+            }
+
+            case TEST_08C_P2_JUMP_ATTACK_START -> {
+                if (phaseTicks == 1) {
+                    p2StartY = p2Slot.context().player().getY();
+                    p2ObservedJump = false;
+                    p2ObservedSwing = false;
+                    p1ObservedSwingDuringP2Attack = false;
+                    pushVirt(VIRT_P2_UID, Set.of("south"), Map.of("right_trigger", 1.0f)); // A (Jump) + RT (Attack)
+                } else if (phaseTicks <= 4) {
+                    pushVirt(VIRT_P2_UID, Set.of("south"), Map.of("right_trigger", 1.0f));
+                } else if (phaseTicks == 5) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                } else {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                }
+
+                if (p2Slot.context().player().getY() - p2StartY > 0.15) {
+                    p2ObservedJump = true;
+                }
+                if (p2Slot.context().player().swinging) {
+                    p2ObservedSwing = true;
+                }
+                if (mc.player.swinging) {
+                    p1ObservedSwingDuringP2Attack = true;
+                }
+
+                if (phaseTicks >= 8) {
+                    transitionTo(Phase.TEST_08C_P2_JUMP_ATTACK_VERIFY);
+                }
+            }
+            case TEST_08C_P2_JUMP_ATTACK_VERIFY -> {
+                boolean p1OnGround = mc.player.onGround();
+                boolean ok = p2ObservedJump && p2ObservedSwing && !p1ObservedSwingDuringP2Attack && p1OnGround;
+                recordResult(
+                        "08c_p2_jump_and_attack_isolation",
+                        ok,
+                        String.format("p2Jumped=%s, p2Swung=%s, p1Swung=%s, p1OnGround=%s",
+                                p2ObservedJump, p2ObservedSwing, p1ObservedSwingDuringP2Attack, p1OnGround)
+                );
+
+                // Kick off Test 09: 3-player hot-join + layout cycling
+                InputDevice.ControlifyController virtP3 = ControlifyBridge.registerVirtualController(VIRT_P3_UID, "Virtual Gamepad P3");
+                Optional<PlayerSlot> added3 = SplitSessionManager.get().addSecondaryPlayer("Player3", virtP3);
+                if (added3.isEmpty()) {
+                    recordResult("09_three_player_hot_join_and_layout_cycling", false, "Failed to add P3 slot");
+                    transitionTo(Phase.TEST_10_HOT_LEAVE_START);
+                    return;
+                }
+                p3Slot = added3.get();
+                transitionTo(Phase.TEST_09_THREE_PLAYER_JOIN_WAIT);
+            }
+
+            // --- TEST 09: 3-player hot-join & layout cycling ---
+            case TEST_09_THREE_PLAYER_JOIN_WAIT -> {
+                if (p3Slot.connectionState() == ConnectionState.CONNECTED && p3Slot.isInWorld()) {
+                    layoutCycleIndex = 0;
+                    TandemConfig.get().setLayoutMode(LAYOUTS_TO_TEST[0]);
+                    SplitSessionManager.get().recomputeLayout();
+                    transitionTo(Phase.TEST_09_LAYOUT_CYCLE);
+                } else if (phaseTicks > 200) {
+                    recordResult("09_three_player_hot_join_and_layout_cycling", false,
+                            "Timed out waiting for P3 to connect: state=" + p3Slot.connectionState());
+                    transitionTo(Phase.TEST_10_HOT_LEAVE_START);
+                }
+            }
+            case TEST_09_LAYOUT_CYCLE -> {
+                if (phaseTicks % 4 == 0) {
+                    layoutCycleIndex++;
+                    if (layoutCycleIndex < LAYOUTS_TO_TEST.length) {
+                        TandemConfig.get().setLayoutMode(LAYOUTS_TO_TEST[layoutCycleIndex]);
+                        SplitSessionManager.get().recomputeLayout();
+                    } else {
+                        IntegratedServer server = mc.getSingleplayerServer();
+                        int serverPlayers = server != null ? server.getPlayerList().getPlayerCount() : -1;
+                        int renderErrors = SplitRenderOrchestrator.get().renderErrorCount();
+                        boolean allValidRects = SplitSessionManager.get().renderableSlots().stream()
+                                .allMatch(s -> s.viewportRect() != null && s.viewportRect().width() > 0 && s.viewportRect().height() > 0);
+                        TandemConfig.get().setLayoutMode(SplitLayoutMode.AUTO);
+                        SplitSessionManager.get().recomputeLayout();
+
+                        boolean ok = serverPlayers == 3 && renderErrors == 0 && allValidRects;
+                        recordResult(
+                                "09_three_player_hot_join_and_layout_cycling",
+                                ok,
+                                String.format("serverPlayers=%d, allValidRects=%s, renderErrors=%d",
+                                        serverPlayers, allValidRects, renderErrors)
+                        );
+                        mc.setScreen(new SplitScreenHubScreen(null));
+                        transitionTo(Phase.TEST_09B_HUB_SCREEN_VERIFY);
+                    }
+                }
+            }
+
+            case TEST_09B_HUB_SCREEN_VERIFY -> {
+                if (phaseTicks < 4) return;
+                boolean isHubOpen = mc.screen instanceof SplitScreenHubScreen;
+                int renderErrors = SplitRenderOrchestrator.get().renderErrorCount();
+                mc.setScreen(null);
+                recordResult(
+                        "09b_split_screen_hub_screen_renders_cleanly",
+                        isHubOpen && renderErrors == 0,
+                        String.format("hubOpen=%s, renderErrors=%d", isHubOpen, renderErrors)
+                );
+                transitionTo(Phase.TEST_10_HOT_LEAVE_START);
+            }
+
+            // --- TEST 10: Hot-leave & clean Sodium disposal ---
+            case TEST_10_HOT_LEAVE_START -> {
+                if (phaseTicks == 1) {
+                    while (SplitSessionManager.get().playerCount() > 1) {
+                        SplitSessionManager.get().removeSecondaryPlayer(SplitSessionManager.get().playerCount() - 1);
+                    }
+                    ControlifyBridge.unregisterVirtualController(VIRT_P3_UID);
+                    ControlifyBridge.unregisterVirtualController(VIRT_P2_UID);
+                    p2Slot = null;
+                    p3Slot = null;
+                } else if (phaseTicks >= 15) {
+                    transitionTo(Phase.TEST_10_HOT_LEAVE_VERIFY);
+                }
+            }
+            case TEST_10_HOT_LEAVE_VERIFY -> {
+                IntegratedServer server = mc.getSingleplayerServer();
+                int serverPlayers = server != null ? server.getPlayerList().getPlayerCount() : -1;
+                boolean inactive = !SplitSessionManager.get().isSplitScreenActive();
+                int slotCount = SplitSessionManager.get().playerCount();
+                int renderErrors = SplitRenderOrchestrator.get().renderErrorCount();
+                boolean ok = inactive && slotCount == 1 && serverPlayers == 1 && renderErrors == 0 && mc.level != null && mc.player != null;
+                recordResult(
+                        "10_hot_leave_and_clean_sodium_disposal",
+                        ok,
+                        String.format("splitActive=%s, slotCount=%d, serverPlayers=%d, renderErrors=%d",
+                                !inactive, slotCount, serverPlayers, renderErrors)
+                );
+                transitionTo(Phase.DISCONNECT_WORLD);
+            }
+
+            case DISCONNECT_WORLD -> {
+                ControlifyBridge.unregisterVirtualController(VIRT_P3_UID);
+                ControlifyBridge.unregisterVirtualController(VIRT_P2_UID);
+                if (mc.level != null) {
+                    mc.level.disconnect();
+                    mc.disconnect();
+                }
+                transitionTo(Phase.WAIT_DISCONNECT_AND_EXIT);
+            }
+
+            case WAIT_DISCONNECT_AND_EXIT -> {
+                if ((mc.level == null && mc.getSingleplayerServer() == null && phaseTicks >= 5) || phaseTicks >= 80) {
+                    deleteWorldDirIfExists(mc);
+                    finishAndExit(mc);
+                }
+            }
+
+            case FINISHED -> {}
+        }
+    }
+
+    private void transitionTo(Phase next) {
+        this.phase = next;
+        this.phaseTicks = 0;
+    }
+
+    private void recordResult(String name, boolean passed, String detail) {
+        results.add(new TestResult(name, passed, detail));
+        if (passed) {
+            LOGGER.info("[INTEGRATION PASS] {} — {}", name, detail);
+        } else {
+            LOGGER.error("[INTEGRATION FAIL] {} — {}", name, detail);
+        }
+    }
+
+    private void pushVirt(String uid, Set<String> buttons, Map<String, Float> axes) {
+        ControlifyBridge.pushVirtualControllerState(uid, buttons, axes);
+    }
+
+    private void clearP2Screen(Minecraft mc) {
+        if (p2Slot == null) return;
+        try (ContextManager.Scope ignored = ContextManager.push(p2Slot, true)) {
+            mc.setScreen(null);
+        }
+    }
+
+    private static Object getSodiumWorldRenderer(Object levelRenderer) {
+        if (levelRenderer == null) return null;
+        try {
+            Method m = levelRenderer.getClass().getMethod("sodium$getWorldRenderer");
+            return m.invoke(levelRenderer);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static void deleteWorldDirIfExists(Minecraft mc) {
+        Path worldDir = mc.gameDirectory.toPath().resolve("saves").resolve(TEST_WORLD_NAME);
+        if (!Files.exists(worldDir)) return;
+        try (Stream<Path> walk = Files.walk(worldDir)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException ignored) {}
+            });
+        } catch (IOException ignored) {}
+    }
+
+    private void finishAndExit(Minecraft mc) {
+        phase = Phase.FINISHED;
+        long passed = results.stream().filter(TestResult::passed).count();
+        long failed = results.size() - passed;
+
+        LOGGER.info("==============================================================");
+        LOGGER.info("TANDEM CRAFT INTEGRATION TEST SUMMARY: {}/{} PASSED ({} FAILED)", passed, results.size(), failed);
+        for (TestResult r : results) {
+            LOGGER.info("  [{}] {} — {}", r.passed() ? "PASS" : "FAIL", r.name(), r.detail());
+        }
+        LOGGER.info("==============================================================");
+
+        this.exitWithFailure = !(failed == 0 && passed > 0);
+        // Stop Minecraft cleanly so OpenGL, GLFW, OpenAL, and SDL3 tear down on the main thread
+        // and return exit code 0 on pass (or exit(1) from MinecraftMixin.destroy TAIL on failure).
+        mc.stop();
+    }
+}
