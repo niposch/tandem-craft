@@ -100,6 +100,9 @@ modstitch {
                             gameDirectory.set(layout.projectDirectory.dir("run-test-dh"))
                             systemProperty("tandemcraft.integrationTest", "true")
                             systemProperty("tandemcraft.integrationTest.dh", "true")
+                            if (project.findProperty("dhVisualOnly") == "true") {
+                                systemProperty("tandemcraft.integrationTest.dhVisualOnly", "true")
+                            }
                         }
                     }
                 }

@@ -1,7 +1,9 @@
 package dev.tandemcraft.render;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.BufferUploader;
 import com.mojang.blaze3d.vertex.VertexSorting;
 import dev.tandemcraft.TandemConfig;
 import dev.tandemcraft.context.ContextManager;
@@ -16,14 +18,18 @@ import dev.tandemcraft.session.SplitSessionManager;
 import dev.tandemcraft.session.ViewportRect;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
+import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fStack;
 import org.lwjgl.opengl.GL11;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 
 /**
@@ -47,8 +53,19 @@ public final class SplitRenderOrchestrator {
     private int lastPostRenderViewportHeight = -1;
     private int renderErrorCount = 0;
     private long splitFramesRendered = 0;
+    private volatile @Nullable Path pendingFrameCapturePath = null;
+    private volatile boolean pendingSlotCaptures = false;
 
     private SplitRenderOrchestrator() {}
+
+    public void requestFrameCapture(Path outputPngPath, boolean alsoCaptureSlots) {
+        this.pendingSlotCaptures = alsoCaptureSlots;
+        this.pendingFrameCapturePath = outputPngPath;
+    }
+
+    public boolean hasPendingFrameCapture() {
+        return this.pendingFrameCapturePath != null;
+    }
 
     public static SplitRenderOrchestrator get() {
         return INSTANCE;
@@ -170,6 +187,7 @@ public final class SplitRenderOrchestrator {
 
                     slotTarget.bindWrite(true);
                     RenderSystem.viewport(0, 0, slotTarget.width, slotTarget.height);
+                    RenderSystem.clearDepth(1.0);
                     RenderSystem.clearColor(0.06f, 0.07f, 0.10f, 1.0f);
                     RenderSystem.clear(16640, Minecraft.ON_OSX);
 
@@ -191,6 +209,7 @@ public final class SplitRenderOrchestrator {
 
                         slotTarget.bindWrite(true);
                         RenderSystem.viewport(0, 0, slotTarget.width, slotTarget.height);
+                        BufferUploader.reset();
                         if (TandemConfig.get().showSlotBadges()) {
                             renderSlotBadge(minecraft, slot);
                         }
@@ -214,6 +233,24 @@ public final class SplitRenderOrchestrator {
             }
             renderOutput.endFrame(slots, mainTarget, totalWidth, totalHeight);
             splitFramesRendered++;
+
+            Path capturePath = this.pendingFrameCapturePath;
+            if (capturePath != null) {
+                boolean captureSlots = this.pendingSlotCaptures;
+                this.pendingFrameCapturePath = null;
+                this.pendingSlotCaptures = false;
+                writeRenderTargetPng(mainTarget, capturePath);
+                if (captureSlots) {
+                    String baseName = capturePath.getFileName().toString();
+                    String stem = baseName.endsWith(".png") ? baseName.substring(0, baseName.length() - 4) : baseName;
+                    for (PlayerSlot slot : slots) {
+                        RenderTarget st = slot.context().renderTarget();
+                        if (st != null) {
+                            writeRenderTargetPng(st, capturePath.resolveSibling(stem + "_p" + slot.playerNumber() + ".png"));
+                        }
+                    }
+                }
+            }
             return true;
         } finally {
             mcAccessor.tandem$setMainRenderTarget(mainTarget);
@@ -253,6 +290,20 @@ public final class SplitRenderOrchestrator {
             graphics.drawCenteredString(minecraft.font, sub, w / 2, h / 2 + 4, 0xFF9FB4CC);
             graphics.flush();
         });
+    }
+
+    private static void writeRenderTargetPng(RenderTarget target, Path outPath) {
+        try {
+            if (outPath.getParent() != null) {
+                Files.createDirectories(outPath.getParent());
+            }
+            try (NativeImage img = Screenshot.takeScreenshot(target)) {
+                img.writeToFile(outPath);
+                LOGGER.info("Captured split-screen frame ({}x{}) to {}", img.getWidth(), img.getHeight(), outPath.toAbsolutePath());
+            }
+        } catch (Throwable t) {
+            LOGGER.warn("Failed to capture render target screenshot to {}", outPath, t);
+        }
     }
 
     private void renderSlotBadge(Minecraft minecraft, PlayerSlot slot) {

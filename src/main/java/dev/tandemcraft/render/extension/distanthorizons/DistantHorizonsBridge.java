@@ -508,6 +508,8 @@ public final class DistantHorizonsBridge {
             h.metaActiveFramebufferId.setInt(h.metaRenderer, src.metaActiveFramebufferId);
             h.metaActiveColorTextureId.setInt(h.metaRenderer, src.metaActiveColorTextureId);
             h.metaActiveDepthTextureId.setInt(h.metaRenderer, src.metaActiveDepthTextureId);
+            com.seibel.distanthorizons.core.render.DhApiRenderProxy.activeOpenGlDhColorTextureId = src.metaActiveColorTextureId;
+            com.seibel.distanthorizons.core.render.DhApiRenderProxy.activeOpenGlDhDepthTextureId = src.metaActiveDepthTextureId;
             h.metaTextureWidth.setInt(h.metaRenderer, src.metaTextureWidth);
             h.metaTextureHeight.setInt(h.metaRenderer, src.metaTextureHeight);
             h.metaFramebuffer.set(h.metaRenderer, src.metaFramebuffer);
@@ -632,14 +634,14 @@ public final class DistantHorizonsBridge {
     private static final class PostPassState {
         int width = -1;
         int height = -1;
-        int framebuffer = 0;
-        int texture = 0;
+        int framebuffer = -1;
+        int texture = -1;
 
         void destroy() {
             deleteFboQuietly(framebuffer);
             deleteTextureQuietly(texture);
-            framebuffer = 0;
-            texture = 0;
+            framebuffer = -1;
+            texture = -1;
             width = -1;
             height = -1;
         }
@@ -778,13 +780,13 @@ public final class DistantHorizonsBridge {
         boolean metaUsingMcFramebuffer = false;
         boolean metaRenderObjectsCreated = false;
 
-        // GlDhTaaRenderer + GlDhTaaShader state
+        // GlDhTaaRenderer + GlDhTaaShader state (-1 matches DH's uninitialized sentinels)
         int taaWidth = -1;
         int taaHeight = -1;
-        int taaFramebufferA = 0;
-        int taaFramebufferB = 0;
-        int taaColorTextureA = 0;
-        int taaColorTextureB = 0;
+        int taaFramebufferA = -1;
+        int taaFramebufferB = -1;
+        int taaColorTextureA = -1;
+        int taaColorTextureB = -1;
         boolean taaTextureAIsHistory = true;
         final DhMat4f taaPrevProjMvm = new DhMat4f();
         final DhVec3d taaPrevCameraPos = new DhVec3d();
@@ -843,10 +845,10 @@ public final class DistantHorizonsBridge {
             deleteFboQuietly(taaFramebufferB);
             deleteTextureQuietly(taaColorTextureA);
             deleteTextureQuietly(taaColorTextureB);
-            taaFramebufferA = 0;
-            taaFramebufferB = 0;
-            taaColorTextureA = 0;
-            taaColorTextureB = 0;
+            taaFramebufferA = -1;
+            taaFramebufferB = -1;
+            taaColorTextureA = -1;
+            taaColorTextureB = -1;
             taaWidth = -1;
             taaHeight = -1;
 

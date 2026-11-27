@@ -58,9 +58,10 @@ public final class IntegrationTestRunner {
     private static final Logger LOGGER = LoggerFactory.getLogger("TandemCraft/IntegrationTest");
     private static final IntegrationTestRunner INSTANCE = new IntegrationTestRunner();
     private static final String TEST_WORLD_NAME = "tandem_integration_test";
+    private static final String DH_NORMAL_WORLD_NAME = "tandem_integration_test_dh_normal";
     private static final String VIRT_P2_UID = "tandem-virtual-p2";
     private static final String VIRT_P3_UID = "tandem-virtual-p3";
-    private static final int MAX_TOTAL_TICKS = 2400; // 120s hard safety cap
+    private static final int MAX_TOTAL_TICKS = 3600; // 180s hard safety cap
 
     private enum Phase {
         WAIT_TITLE_SCREEN,
@@ -116,6 +117,10 @@ public final class IntegrationTestRunner {
         TEST_12_PRECONFIG_ISOLATION_VERIFY,
         TEST_13_DISTANT_HORIZONS_VERIFY,
         TEST_13_DISTANT_HORIZONS_POST_LEAVE,
+        TEST_13B_DH_NORMAL_DISCONNECT,
+        TEST_13B_DH_NORMAL_CREATE,
+        TEST_13B_DH_NORMAL_WAIT_WORLD,
+        TEST_13B_DH_NORMAL_CAPTURE,
         DISCONNECT_WORLD,
         WAIT_DISCONNECT_AND_EXIT,
         FINISHED
@@ -203,7 +208,12 @@ public final class IntegrationTestRunner {
                 }
                 if (mc.getOverlay() == null && mc.screen instanceof TitleScreen && phaseTicks >= 5) {
                     LOGGER.info("=== STARTING TANDEM CRAFT AUTOMATED INTEGRATION TEST SUITE ===");
-                    deleteWorldDirIfExists(mc);
+                    deleteWorldDirIfExists(mc, TEST_WORLD_NAME);
+                    deleteWorldDirIfExists(mc, DH_NORMAL_WORLD_NAME);
+                    if (Boolean.getBoolean("tandemcraft.integrationTest.dhVisualOnly")) {
+                        transitionTo(Phase.TEST_13B_DH_NORMAL_CREATE);
+                        return;
+                    }
                     LevelSettings settings = new LevelSettings(
                             TEST_WORLD_NAME,
                             GameType.SURVIVAL,
@@ -278,7 +288,11 @@ public final class IntegrationTestRunner {
             }
 
             case TEST_02_HOT_JOIN_VERIFY -> {
-                if (phaseTicks < 10) return; // let 10 ticks & frames render cleanly
+                if (phaseTicks == 8) {
+                    Path shot2p = mc.gameDirectory.toPath().resolve("screenshots").resolve("test02_2p_flat.png");
+                    SplitRenderOrchestrator.get().requestFrameCapture(shot2p, false);
+                }
+                if (phaseTicks < 12) return; // let ticks & frames render cleanly
                 IntegratedServer server = mc.getSingleplayerServer();
                 int serverPlayers = server != null ? server.getPlayerList().getPlayerCount() : -1;
                 Object p1Sodium = getSodiumWorldRenderer(mc.levelRenderer);
@@ -1289,6 +1303,12 @@ public final class IntegrationTestRunner {
                 }
 
                 // Query DistantHorizonsBridge reflectively so IntegrationTestRunner never hard-links DH classes.
+                if (phaseTicks == 10) {
+                    Path shot3p = mc.gameDirectory.toPath().resolve("screenshots").resolve("dh_3p_flat.png");
+                    SplitRenderOrchestrator.get().requestFrameCapture(shot3p, false);
+                    return;
+                }
+                if (phaseTicks < 13) return;
                 dhPassesBeforeLeave = invokeDhInt("isolatedRenderPasses");
                 dhWorldAliveBeforeLeave = invokeDhBool("hasActiveDhWorld");
                 dhP2DistinctMeta = p2Slot != null && invokeDhBoolInt("isSecondaryMetaStateDistinctFromPrimary", p2Slot.slotIndex());
@@ -1339,7 +1359,110 @@ public final class IntegrationTestRunner {
                                 dhP2MetaSized, dhP3MetaSized, dhWorldAliveAfterLeave, remainingSecondaryStates,
                                 guardedDisconnects, renderErrors)
                 );
-                transitionTo(Phase.DISCONNECT_WORLD);
+                transitionTo(Phase.TEST_13B_DH_NORMAL_DISCONNECT);
+            }
+
+            case TEST_13B_DH_NORMAL_DISCONNECT -> {
+                if (phaseTicks == 1) {
+                    if (mc.level != null) {
+                        mc.level.disconnect();
+                        mc.disconnect();
+                        mc.setScreen(new TitleScreen());
+                    }
+                } else if ((mc.level == null && mc.getSingleplayerServer() == null && mc.screen instanceof TitleScreen && phaseTicks >= 5) || phaseTicks >= 100) {
+                    transitionTo(Phase.TEST_13B_DH_NORMAL_CREATE);
+                }
+            }
+
+            case TEST_13B_DH_NORMAL_CREATE -> {
+                if (phaseTicks == 1) {
+                    InputDevice.ControlifyController virtP2 = ControlifyBridge.registerVirtualController(VIRT_P2_UID, "Virtual Gamepad P2");
+                    if (virtP2 != null) {
+                        p2Slot = SplitSessionManager.get().addSecondaryPlayer("Player2", virtP2).orElse(null);
+                    }
+                    LevelSettings settings = new LevelSettings(
+                            DH_NORMAL_WORLD_NAME,
+                            GameType.SURVIVAL,
+                            false,
+                            Difficulty.PEACEFUL,
+                            true,
+                            new GameRules(),
+                            WorldDataConfiguration.DEFAULT
+                    );
+                    WorldOptions options = new WorldOptions(424242L, false, false);
+                    mc.createWorldOpenFlows().createFreshLevel(
+                            DH_NORMAL_WORLD_NAME,
+                            settings,
+                            options,
+                            registryAccess -> registryAccess.registryOrThrow(Registries.WORLD_PRESET)
+                                    .getHolderOrThrow(WorldPresets.NORMAL)
+                                    .value()
+                                    .createWorldDimensions(),
+                            mc.screen
+                    );
+                    transitionTo(Phase.TEST_13B_DH_NORMAL_WAIT_WORLD);
+                }
+            }
+
+            case TEST_13B_DH_NORMAL_WAIT_WORLD -> {
+                if (mc.level != null && mc.player != null && mc.screen == null
+                        && p2Slot != null && p2Slot.connectionState() == ConnectionState.CONNECTED && p2Slot.isInWorld()) {
+                    transitionTo(Phase.TEST_13B_DH_NORMAL_CAPTURE);
+                } else if (phaseTicks > 600) {
+                    recordResult("13b_dh_normal_world_visual_capture", false, "Timed out loading normal world with DH");
+                    transitionTo(Phase.DISCONNECT_WORLD);
+                }
+            }
+
+            case TEST_13B_DH_NORMAL_CAPTURE -> {
+                // Place both players in creative flight well above the surface so both viewports
+                // have an unobstructed panoramic view of near vanilla chunks + far DH LOD horizon.
+                if (phaseTicks == 5) {
+                    IntegratedServer server = mc.getSingleplayerServer();
+                    if (server != null) {
+                        java.util.UUID p1Uuid = mc.player.getUUID();
+                        java.util.UUID p2Uuid = p2Slot.context().player().getUUID();
+                        server.execute(() -> {
+                            var p1Srv = server.getPlayerList().getPlayer(p1Uuid);
+                            var p2Srv = server.getPlayerList().getPlayer(p2Uuid);
+                            if (p1Srv != null) {
+                                int topY = p1Srv.serverLevel().getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, 0, 0);
+                                double y = Math.max(125.0, topY + 26.0);
+                                p1Srv.setGameMode(GameType.CREATIVE);
+                                p1Srv.getAbilities().flying = true;
+                                p1Srv.onUpdateAbilities();
+                                p1Srv.teleportTo(p1Srv.serverLevel(), 0.5, y, 0.5, 0.0f, 18.0f);
+                            }
+                            if (p2Srv != null) {
+                                int topY = p2Srv.serverLevel().getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, 16, 0);
+                                double y = Math.max(125.0, topY + 26.0);
+                                p2Srv.setGameMode(GameType.CREATIVE);
+                                p2Srv.getAbilities().flying = true;
+                                p2Srv.onUpdateAbilities();
+                                p2Srv.teleportTo(p2Srv.serverLevel(), 16.5, y, 0.5, 35.0f, 18.0f);
+                            }
+                        });
+                    }
+                }
+                // Wait ~10s (200 ticks) so both vanilla Sodium chunks and DH LODs generate & render out to horizon
+                if (phaseTicks == 200) {
+                    Path shot = mc.gameDirectory.toPath().resolve("screenshots").resolve("dh_normal_2p.png");
+                    SplitRenderOrchestrator.get().requestFrameCapture(shot, true);
+                } else if (phaseTicks >= 206) {
+                    Path shot = mc.gameDirectory.toPath().resolve("screenshots").resolve("dh_normal_2p.png");
+                    int renderErrors = SplitRenderOrchestrator.get().renderErrorCount();
+                    String visualSummary = verifySplitFramePixels(shot);
+                    boolean pixelsOk = visualSummary.startsWith("OK:");
+                    recordResult("13b_dh_normal_world_visual_and_pixel_regression",
+                            pixelsOk && renderErrors == 0,
+                            visualSummary + ", renderErrors=" + renderErrors);
+                    while (SplitSessionManager.get().playerCount() > 1) {
+                        SplitSessionManager.get().removeSecondaryPlayer(SplitSessionManager.get().playerCount() - 1);
+                    }
+                    p2Slot = null;
+                    p3Slot = null;
+                    transitionTo(Phase.DISCONNECT_WORLD);
+                }
             }
 
             case DISCONNECT_WORLD -> {
@@ -1354,7 +1477,8 @@ public final class IntegrationTestRunner {
 
             case WAIT_DISCONNECT_AND_EXIT -> {
                 if ((mc.level == null && mc.getSingleplayerServer() == null && phaseTicks >= 5) || phaseTicks >= 80) {
-                    deleteWorldDirIfExists(mc);
+                    deleteWorldDirIfExists(mc, TEST_WORLD_NAME);
+                    deleteWorldDirIfExists(mc, DH_NORMAL_WORLD_NAME);
                     finishAndExit(mc);
                 }
             }
@@ -1442,8 +1566,88 @@ public final class IntegrationTestRunner {
         }
     }
 
-    private static void deleteWorldDirIfExists(Minecraft mc) {
-        Path worldDir = mc.gameDirectory.toPath().resolve("saves").resolve(TEST_WORLD_NAME);
+    /**
+     * Verifies pixel-level visual invariants on a captured 2P split-screen PNG:
+     * both viewports must contain rendered non-sky terrain, visible top-left slot badges,
+     * and visible bottom-center HUD hotbars, with distinct camera views between P1 and P2.
+     */
+    private static String verifySplitFramePixels(Path pngPath) {
+        if (!Files.exists(pngPath)) {
+            return "FAIL: missing screenshot " + pngPath;
+        }
+        try (var in = Files.newInputStream(pngPath);
+             var img = com.mojang.blaze3d.platform.NativeImage.read(in)) {
+            int w = img.getWidth();
+            int h = img.getHeight();
+            if (w < 640 || h < 360) {
+                return "FAIL: unexpected image size " + w + "x" + h;
+            }
+            int halfW = w / 2;
+            // Count greenish/earthy non-sky terrain pixels in lower world band (y = 55%..82%) of each pane
+            int p1Terrain = countTerrainPixels(img, 20, halfW - 20, (int) (h * 0.55), (int) (h * 0.82));
+            int p2Terrain = countTerrainPixels(img, halfW + 20, w - 20, (int) (h * 0.55), (int) (h * 0.82));
+            // Verify top-left slot badge (scale=2 -> x=8..80, y=8..32) has dark pill pixels (not bright sky)
+            int p1BadgeDark = countDarkPixels(img, 8, 80, 8, 32);
+            int p2BadgeDark = countDarkPixels(img, halfW + 10, halfW + 82, 8, 32);
+            // Verify bottom-center HUD hotbar (y = h-42..h-4, center +/- 140px) has dark slot frame pixels
+            int p1Hotbar = countDarkPixels(img, halfW / 2 - 140, halfW / 2 + 140, h - 42, h - 4);
+            int p2Hotbar = countDarkPixels(img, halfW + halfW / 2 - 140, halfW + halfW / 2 + 140, h - 42, h - 4);
+            // Verify P1 and P2 viewports are distinct scenes
+            int diffPixels = 0;
+            for (int y = (int) (h * 0.55); y < (int) (h * 0.80); y += 8) {
+                for (int x = 20; x < halfW - 20; x += 8) {
+                    if (img.getPixelRGBA(x, y) != img.getPixelRGBA(halfW + 4 + x, y)) {
+                        diffPixels++;
+                    }
+                }
+            }
+
+            boolean ok = p1Terrain >= 500 && p2Terrain >= 500
+                    && p1BadgeDark >= 200 && p2BadgeDark >= 200
+                    && p1Hotbar >= 500 && p2Hotbar >= 500
+                    && diffPixels >= 200;
+            return String.format("%s: size=%dx%d, terrain=(%d,%d), badgeDark=(%d,%d), hotbarDark=(%d,%d), diff=%d",
+                    ok ? "OK" : "FAIL", w, h, p1Terrain, p2Terrain, p1BadgeDark, p2BadgeDark, p1Hotbar, p2Hotbar, diffPixels);
+        } catch (Throwable t) {
+            return "FAIL: exception reading screenshot: " + t;
+        }
+    }
+
+    private static int countTerrainPixels(com.mojang.blaze3d.platform.NativeImage img, int x0, int x1, int y0, int y1) {
+        int count = 0;
+        for (int y = y0; y < y1; y += 2) {
+            for (int x = x0; x < x1; x += 2) {
+                int abgr = img.getPixelRGBA(x, y);
+                int r = abgr & 0xFF;
+                int g = (abgr >> 8) & 0xFF;
+                int b = (abgr >> 16) & 0xFF;
+                // Exclude bright blue/gray sky (b > 160 && b > g) and pure black voids (r+g+b < 15)
+                if (!(b > 160 && b > g) && (r + g + b) >= 15) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private static int countDarkPixels(com.mojang.blaze3d.platform.NativeImage img, int x0, int x1, int y0, int y1) {
+        int count = 0;
+        for (int y = Math.max(0, y0); y < Math.min(img.getHeight(), y1); y++) {
+            for (int x = Math.max(0, x0); x < Math.min(img.getWidth(), x1); x++) {
+                int abgr = img.getPixelRGBA(x, y);
+                int r = abgr & 0xFF;
+                int g = (abgr >> 8) & 0xFF;
+                int b = (abgr >> 16) & 0xFF;
+                if (r < 120 && g < 120 && b < 130) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private static void deleteWorldDirIfExists(Minecraft mc, String worldName) {
+        Path worldDir = mc.gameDirectory.toPath().resolve("saves").resolve(worldName);
         if (!Files.exists(worldDir)) return;
         try (Stream<Path> walk = Files.walk(worldDir)) {
             walk.sorted(Comparator.reverseOrder()).forEach(p -> {

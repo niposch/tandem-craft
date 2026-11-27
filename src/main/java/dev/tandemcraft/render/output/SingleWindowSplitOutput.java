@@ -28,6 +28,7 @@ public final class SingleWindowSplitOutput implements RenderOutput {
         float r = ((argb >> 16) & 0xFF) / 255.0f;
         float g = ((argb >> 8) & 0xFF) / 255.0f;
         float b = (argb & 0xFF) / 255.0f;
+        RenderSystem.clearDepth(1.0);
         RenderSystem.clearColor(r, g, b, 1.0f);
         RenderSystem.clear(GL30.GL_COLOR_BUFFER_BIT | GL30.GL_DEPTH_BUFFER_BIT, false);
     }
