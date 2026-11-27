@@ -35,10 +35,11 @@ flowchart TD
   - `HitResult hitResult` + `Entity crosshairPickEntity`
   - `ClientPacketListener` / `Connection` (plus pending handshake/login `Connection` while connecting)
   - `LevelRenderer levelRenderer` (which in Sodium 0.8 automatically owns an isolated `SodiumWorldRenderer` + `RenderSectionManager`)
-  - `Camera mainCamera` + `GameRenderer` per-player camera/bob/FOV/light state
+  - `Camera mainCamera`, per-slot `ItemInHandRenderer`, and `GameRenderer` per-player FOV / darken / confusion / totem-activation state
   - `Gui gui` (per-player HUD, chat, bossbar, subtitles, actionbar)
-  - `Screen screen` (independent inventory, crafting, chest, pause, and Split-Screen Hub screens)
-  - `ParticleEngine particleEngine`
+  - `Screen screen` (independent inventory, crafting, chest, pause, and Split-Screen Hub screens, auto-resized to each slot's split GUI dimensions)
+  - `MouseHandler` state (`mouseX`, `mouseY`, `mouseGrabbed`, `accumulatedDX`, `accumulatedDY` — defaulted offscreen at `(-1000, -1000)` for controller-only secondary slots so Player 1's captured OS cursor never highlights secondary inventory slots)
+  - `ParticleEngine particleEngine` (shared with Primary's reloaded sprite engine)
   - `PlayerKeyState` (isolated `KeyMapping` down/click counts so players never collide on keybinds)
   - `ControlifyPlayerSession` (when bound to a controller via Controlify's multiplayer API)
   - `TextureTarget renderTarget` (offscreen FBO for this player's viewport)
@@ -48,7 +49,8 @@ flowchart TD
 - **`ContextManager`** & **`ContextScope`** (`AutoCloseable`):
   - Enters a `PlayerSlot`'s context via `try (ContextScope scope = ContextManager.push(slot)) { ... }`.
   - Supports nesting (stack-based) and guarantees restoration in `close()` even if a tick or render exception occurs.
-  - Captures/restores all per-player fields on `Minecraft` (via thin Mixin accessors), swaps `Window` virtual viewport metrics (`width`, `height`, `guiScaledWidth`, `guiScaledHeight`, `guiScale`), swaps `KeyMapping` states, and activates the slot's `ControlifyPlayerSession` if present.
+  - Captures/restores all per-player fields on `Minecraft`, `GameRenderer`, and `MouseHandler` (via thin Mixin accessors), swaps `Window` virtual viewport metrics (`width`, `height`, `screenWidth`, `screenHeight`, `guiScaledWidth`, `guiScaledHeight`, `guiScale` with a 260×200 split-pane scale floor), swaps `KeyMapping` states, and activates the slot's `ControlifyPlayerSession` if present.
+  - `PacketUtilsMixin` wraps Netty -> Render thread packet execution in `ContextManager.push(slot, false)` whenever a packet belongs to a secondary slot's `Connection`, and `ContextManager.saveMinecraftIntoContext` immediately records `mc.player.connection` so `SessionConnector` never drops a newly logged-in slot.
 
 ### 3. Networking & Accounts (`dev.tandemcraft.network`)
 - **`AccountProvider` / `AccountSession`**:
@@ -99,6 +101,12 @@ Designed around three clean extension points:
   - When an unassigned controller is connected in-world, pressing `START` immediately adds a new player slot bound to that controller and connects them into the current singleplayer or offline server world, with a clean toast notification.
 - **Smart Pause**:
   - In singleplayer with 2+ local players, one player opening `PauseScreen` or a container does **not** freeze the `IntegratedServer`—the world pauses only when *every* active local player is on a pause screen (configurable).
+
+### 8. Non-Disruptive Automated Integration Testing (`dev.tandemcraft.testing`)
+- **`IntegrationTestMode` & `IntegrationTestRunner`**:
+  - Activated exclusively by `-Dtandemcraft.integrationTest=true` via the `:1.21.1-neoforge:runIntegrationTest` Gradle task in an isolated `run-test/` game directory.
+  - Disables NeoForge's early splash window (`earlyWindowControl = false`), creates a hidden unfocused GLFW window (`GLFW_VISIBLE = GLFW_FALSE`, `GLFW_FOCUSED = GLFW_FALSE`, `GLFW_FOCUS_ON_SHOW = GLFW_FALSE`), mutes audio (`soundCategory_master:0.0`), and disables OS cursor grabbing so full OpenGL 4.6 + Sodium 0.8 + Controlify tests run in the background without disrupting the user's desktop.
+  - Drives virtual Controlify controllers (`ControlifyMultiplayerApi.registerVirtualController` / `pushVirtualControllerState`) through 14 end-to-end scenarios covering Sodium 0.8 dual renderers, hot-join/hot-leave, split viewport auto-resizing, Smart Pause, controller Pause/Inventory open/close + button clicking, mouse cursor & grab isolation, FOV/hand/key isolation, independent movement/look/jump/attack, 3-player layout cycling, and `SplitScreenHubScreen`.
 
 ---
 

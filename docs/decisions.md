@@ -96,3 +96,21 @@ Every significant product, scope, and architectural decision in **Tandem Craft**
 - **Decision:** Extract `META-INF/jarjar/*sodium*-mod.jar` from `maven.modrinth:sodium` onto `compileOnly`, and sync the unmodified outer Sodium jar into `run/mods/` via `syncDevRuntimeMods` before `runClient`.
 - **Rationale:** Sodium 0.8 NeoForge is a two-layer mod whose outer jar provides early-loading `SodiumServiceModLocator` and `Workarounds` while its inner jar provides `SodiumWorldRenderer` and mixins. Placing the outer jar in `run/mods/` lets NeoForge load both layers identically to production/PrismLauncher, verified live with `Active Tandem Craft renderer backend: Sodium 0.8 (sodium)`.
 
+## D-015 — Per-Slot `MouseHandler`, `GameRenderer` FOV/Hand, and `VirtualMouseHandler` OS Isolation
+- **Origin:** `[Agent Decision]`
+- **Date:** 2026-11-27
+- **Decision:** Swap `MouseHandler` fields (`xpos`, `ypos`, `mouseGrabbed`, `accumulatedDX`, `accumulatedDY`), `GameRenderer` per-player state (`fov`, `oldFov`, `darkenWorldAmount`, `confusionAnimationTick`, `itemActivation*`, `ItemInHandRenderer`), and guard `MouseHandler.grabMouse`/`releaseMouse` + Controlify's `VirtualMouseHandler` from calling OS GLFW cursor functions (`glfwSetInputMode`/`glfwSetCursorPos`) when in a controller-only secondary session.
+- **Rationale:** Prevents Player 1's sprinting/punching from affecting Player 2's camera/hand, prevents Player 1's captured OS mouse from highlighting slots in Player 2's `InventoryScreen`, and prevents Player 2's virtual cursor from stealing or ungrabbing Player 1's OS mouse.
+
+## D-016 — Session-Scoped Evaluation of Controlify `GuiPressOutput` & `KeyMappingEmulationOutput`
+- **Origin:** `[Agent Decision]`
+- **Date:** 2026-11-27
+- **Decision:** In the Controlify fork, evaluate `BindContext` suppression lazily inside `GuiPressOutput.get()` (matching `JustPressedOutput`/`JustReleasedOutput`) instead of wiping `pressState` during global `pushState()`, and synchronize `KeyMappingEmulationOutput` inside `Controlify.tickSessionController(...)` after swapping the player's `KeyMapping` state and bind contexts.
+- **Rationale:** Hardware controllers are polled during `Controlify.tick()` while Player 1's bind contexts (`IN_GAME`) are active. Evaluating suppression in `GuiPressOutput.push()` erased `GUI_BACK`/`GUI_PRESS` release events for secondary players on `PauseScreen`/`InventoryScreen`, and skipping `KeyMappingEmulationOutput` outside the active session prevented secondary players from attacking (`RT`) or using items (`LT`).
+
+## D-017 — Non-Disruptive Hidden-Window In-Minecraft Integration Test Suite
+- **Origin:** `[Agent Decision]`
+- **Date:** 2026-11-27
+- **Decision:** Add a dedicated `:1.21.1-neoforge:runIntegrationTest` Gradle task running a real Minecraft 1.21.1 + NeoForge + Sodium 0.8.13 + Controlify client in an isolated `run-test/` directory with `earlyWindowControl = false`, hidden unfocused GLFW window (`GLFW_VISIBLE = GLFW_FALSE`), muted audio, and virtual Controlify controllers executing 14 end-to-end scenarios.
+- **Rationale:** Enables fast (~30s), deterministic, non-disruptive automated verification of rendering, networking, input isolation, GUI scaling, and controller UI flows inside the real game engine without requiring manual playtesting for every fix.
+

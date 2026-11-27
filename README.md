@@ -36,7 +36,13 @@ $env:JAVA_HOME = "C:\Program Files\Java\jdk-25.0.2"
 .\gradlew.bat :1.21.1-neoforge:build
 ```
 
-To launch the dev client (with Sodium 0.8.13 + Controlify loaded):
+To run the automated in-Minecraft integration test suite (runs silently in a hidden, unfocused, muted window without disrupting your desktop):
+
+```powershell
+.\gradlew.bat :1.21.1-neoforge:runIntegrationTest
+```
+
+To launch the interactive dev client (with Sodium 0.8.13 + Controlify loaded):
 
 ```powershell
 .\gradlew.bat :1.21.1-neoforge:runClient

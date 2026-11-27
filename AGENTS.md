@@ -17,7 +17,9 @@
    - **`[Agent Decision]`** — Autonomous engineering, library, API, or architectural choice made by an agent to satisfy user goals. Future agents MAY revise an `[Agent Decision]` if better evidence emerges, provided they supersede it cleanly in `docs/decisions.md` with rationale.
 3. **Commit Hygiene:**
    - Make small, logical, atomic commits (e.g., `docs: ...`, `build: ...`, `feat(context): ...`, `feat(render): ...`, `feat(input): ...`, `feat(ux): ...`).
-   - Do not commit build artifacts, `.gradle/`, `run/`, IDE caches, or local secrets.
+   - Do not commit build artifacts, `.gradle/`, `run/`, `run-test/`, IDE caches, or local secrets.
+4. **Automated Verification First:**
+   - Always run both unit tests (`.\gradlew.bat :1.21.1-neoforge:build`) and the non-disruptive hidden-window in-Minecraft integration test suite (`.\gradlew.bat :1.21.1-neoforge:runIntegrationTest`) after making gameplay, context, rendering, networking, or input changes, and expand `IntegrationTestRunner` with regression coverage whenever fixing a bug.
 
 ---
 

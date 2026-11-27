@@ -36,13 +36,21 @@
   - [x] `SplitScreenHubScreen` (Title Screen button, Pause Menu button, `F8` hotkey, `F9` layout cycle)
   - [x] Add/remove players, edit names, assign devices, switch split layouts
   - [x] Drop-in toast & HUD slot indicators
-- [x] **Build & Unit Verification**
+- [x] **Build, Unit & Automated In-Minecraft Integration Verification**
   - [x] Controlify fork compiles & publishes `:1.21.1-neoforge:publishToMavenLocal`
   - [x] Tandem Craft compiles cleanly (`:1.21.1-neoforge:build`) with Sodium 0.8.13 + Controlify
   - [x] Unit tests (`SplitLayoutModeTest`, `ViewportOverrideTest`) pass
-- [ ] **In-Game Runtime QA (Next Step)**
-  - [ ] Launch `:1.21.1-neoforge:runClient` and test 2P hot-join in singleplayer + offline server
-  - [ ] Verify Sodium 0.8 chunk loading, occlusion culling, and controller virtual mouse across both viewports
+  - [x] Non-disruptive in-Minecraft integration suite (`:1.21.1-neoforge:runIntegrationTest`) — **14/14 passing**:
+    - Sodium 0.8 dual `SodiumWorldRenderer` isolation & clean GPU buffer disposal
+    - Mid-world 2P and 3P hot-join, layout cycling (`AUTO`/`VERTICAL`/`HORIZONTAL`/`GRID_2X2`), and hot-leave
+    - Split viewport auto-resizing & `GameRenderer` blur/PostChain sizing
+    - Smart Pause (server keeps ticking while only P2 is paused; pauses when all pause)
+    - P2 controller `PauseScreen` open/close (`Start`/`B`) + button click (`A`) & `InventoryScreen` open/virtual-mouse/close (`Y`/`B`)
+    - P1 OS mouse cursor & grab isolation while P2 opens/uses InventoryScreen
+    - FOV, hand swing, key state, movement, look, jump, and attack (`RT`) isolation between P1 and P2
+    - `SplitScreenHubScreen` live rendering during active split-screen
+- [ ] **Remaining Live Polish / QA**
+  - [ ] External offline-mode multiplayer server live test (2P TCP connection to dedicated server)
 
 ## Explicitly Deferred to Future Milestones
 - **Milestone 2:** Distant Horizons `RenderExtension`, Microsoft OAuth2 multi-account `AccountProvider`, Vanilla renderer polish.
