@@ -1,0 +1,25 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.tandemcraft.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "accessor.KeyMappingAccessor",
+    "accessor.MinecraftAccessor",
+    "accessor.ServerConnectionListenerAccessor",
+    "accessor.WindowAccessor",
+    "core.ClientPacketListenerMixin",
+    "core.GameRendererMixin",
+    "core.IntegratedServerMixin",
+    "core.KeyboardHandlerMixin",
+    "core.MinecraftMixin",
+    "core.MouseHandlerMixin",
+    "core.PauseScreenMixin",
+    "core.SoundEngineMixin",
+    "core.TitleScreenMixin",
+    "core.WindowMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

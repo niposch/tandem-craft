@@ -1,0 +1,13 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "dev.tandemcraft.mixin.compat.sodium",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "dev.tandemcraft.render.backend.sodium.SodiumMixinPlugin",
+  "client": [
+    "SodiumWorldRendererMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

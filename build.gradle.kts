@@ -1,0 +1,133 @@
+plugins {
+    `java-library`
+    id("dev.kikugie.stonecutter")
+    id("dev.isxander.modstitch.base")
+}
+
+fun prop(name: String): String? =
+    findProperty(name)?.toString()?.takeUnless { it.isBlank() }
+
+val mcVersion = prop("mcVersion") ?: error("mcVersion property is required")
+val modVersion = prop("modVersion") ?: "0.1.0-alpha.1"
+val modId = prop("modId") ?: "tandemcraft"
+val modName = prop("modName") ?: "Tandem Craft"
+val loader = when {
+    modstitch.isLoom -> "fabric"
+    modstitch.isModDevGradle -> "neoforge"
+    else -> error("Unsupported modstitch platform")
+}
+
+version = "$modVersion+$mcVersion-$loader"
+group = prop("modGroup") ?: "dev.tandemcraft"
+
+java {
+    toolchain {
+        languageVersion.set(JavaLanguageVersion.of(21))
+    }
+    withSourcesJar()
+}
+
+repositories {
+    mavenLocal()
+    mavenCentral()
+    maven("https://maven.neoforged.net/releases/")
+    maven("https://maven.fabricmc.net/")
+    maven("https://maven.isxander.dev/releases")
+    maven("https://api.modrinth.com/maven") {
+        content {
+            includeGroup("maven.modrinth")
+        }
+    }
+    maven("https://maven.parchmentmc.org")
+}
+
+modstitch {
+    minecraftVersion = mcVersion
+
+    parchment {
+        prop("parchment.version")?.let { mappingsVersion = it }
+        prop("parchment.minecraft")?.let { minecraftVersion = it }
+    }
+
+    metadata {
+        this.modId = modId
+        this.modName = modName
+        this.modVersion = project.version.toString()
+        this.modGroup = project.group.toString()
+        this.modLicense = prop("modLicense") ?: "LGPL-3.0-or-later"
+        this.modAuthor = prop("modAuthor") ?: "Tandem Craft Contributors"
+        this.modDescription = prop("modDescription") ?: ""
+
+        prop("packFormat")?.let { replacementProperties.put("pack_format", it) }
+        prop("meta.mcDep")?.let { replacementProperties.put("mc", it) }
+        prop("meta.loaderDep")?.let { replacementProperties.put("loaderVersion", it) }
+    }
+
+    mixin {
+        addMixinsToModManifest = true
+        configs.register("tandemcraft")
+        if (prop("deps.sodium") != null) {
+            configs.register("tandemcraft-compat.sodium")
+        }
+    }
+
+    loom {
+        prop("deps.fabricLoader")?.let { fabricLoaderVersion = it }
+    }
+
+    moddevgradle {
+        prop("deps.neoForge")?.let { neoForgeVersion = it }
+        defaultRuns()
+    }
+}
+
+stonecutter {
+    constants {
+        put("fabric", modstitch.isLoom)
+        put("neoforge", modstitch.isModDevGradleRegular)
+        put("sodium", prop("deps.sodium") != null)
+    }
+}
+
+dependencies {
+    // Controlify fork (published to mavenLocal from ../Controlify)
+    prop("deps.controlify")?.let { controlifyVer ->
+        val fullVer = "$controlifyVer+${stonecutter.current.project}"
+        modstitchModCompileOnly("dev.isxander:controlify:$fullVer")
+        modstitchModLocalRuntime("dev.isxander:controlify:$fullVer")
+    }
+
+    // YetAnotherConfigLib (required at runtime by Controlify)
+    prop("deps.yacl")?.let { yaclVer ->
+        modstitchModLocalRuntime("dev.isxander:yet-another-config-lib:$yaclVer") {
+            exclude(group = "thedarkcolour")
+        }
+    }
+
+    // Sodium (primary Milestone 1 renderer target)
+    prop("deps.sodium")?.let { sodiumVer ->
+        modstitchModCompileOnly("maven.modrinth:sodium:$sodiumVer")
+        modstitchModLocalRuntime("maven.modrinth:sodium:$sodiumVer")
+    }
+
+    // Unit testing (pure-Java core subsystems: layout math, context stack, state isolation)
+    testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+tasks.withType<Test> {
+    useJUnitPlatform()
+}
+
+tasks.named<ProcessResources>("generateModMetadata") {
+    duplicatesStrategy = DuplicatesStrategy.INCLUDE
+    dependsOn("stonecutterGenerate")
+}
+
+modstitch.moddevgradle {
+    modstitch.onEnable {
+        tasks.named("createMinecraftArtifacts") {
+            dependsOn("stonecutterGenerate")
+        }
+    }
+}
