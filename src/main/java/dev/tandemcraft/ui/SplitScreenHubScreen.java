@@ -137,12 +137,24 @@ public final class SplitScreenHubScreen extends Screen {
             }
         }
 
-        // Done Button
-        int doneW = Math.min(200, cardWidth);
+        // Bottom bar: Drop-In toggle + Done button
+        int bottomY = this.height - 24;
+        int dropInW = (cardWidth - gap) / 2;
+        int doneW = cardWidth - dropInW - gap;
+        addRenderableWidget(Button.builder(
+                        Component.translatable(config.dropInWithStartEnabled()
+                                ? "tandemcraft.button.dropin_hold"
+                                : "tandemcraft.button.dropin_off"),
+                        btn -> {
+                            config.setDropInWithStartEnabled(!config.dropInWithStartEnabled());
+                            rebuildWidgets();
+                        })
+                .bounds(cardLeft, bottomY, dropInW, 20)
+                .build());
         addRenderableWidget(Button.builder(
                         Component.translatable("tandemcraft.button.done"),
                         btn -> onClose())
-                .bounds(centerX - doneW / 2, this.height - 24, doneW, 20)
+                .bounds(cardLeft + dropInW + gap, bottomY, doneW, 20)
                 .build());
     }
 

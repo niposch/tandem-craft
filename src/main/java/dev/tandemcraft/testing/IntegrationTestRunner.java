@@ -111,6 +111,7 @@ public final class IntegrationTestRunner {
         TEST_10_SECONDARY_DISCONNECT_VERIFY,
         TEST_11_HOT_LEAVE_START,
         TEST_11_HOT_LEAVE_VERIFY,
+        TEST_11B_HOLD_START_DROP_IN,
         TEST_12_PRECONFIG_DISCONNECT,
         TEST_12_PRECONFIG_ON_TITLE,
         TEST_12_PRECONFIG_WAIT_WORLD,
@@ -148,6 +149,9 @@ public final class IntegrationTestRunner {
     private boolean p3TestP3PausedAfterP2Back;
     private boolean preConfigMenuModeOffOnTitle;
     private boolean titleScreenRestoredFullWidth;
+    private boolean dropInTapDidNotSpawn;
+    private boolean dropInMidProgressSeen;
+    private float dropInObservedMidProgress;
     private int dhPassesBeforeLeave;
     private boolean dhWorldAliveBeforeLeave;
     private boolean dhP2DistinctMeta;
@@ -1205,7 +1209,51 @@ public final class IntegrationTestRunner {
                         String.format("splitActive=%s, slotCount=%d, serverPlayers=%d, renderErrors=%d",
                                 !inactive, slotCount, serverPlayers, renderErrors)
                 );
-                transitionTo(Phase.TEST_12_PRECONFIG_DISCONNECT);
+                transitionTo(Phase.TEST_11B_HOLD_START_DROP_IN);
+            }
+
+            // --- TEST 11b: Drop-In requires Hold-START (1.5s) with HUD progress; brief tap never spawns P2 ---
+            case TEST_11B_HOLD_START_DROP_IN -> {
+                if (phaseTicks == 1) {
+                    ControlifyBridge.registerVirtualController(VIRT_P2_UID, "Virtual Gamepad P2");
+                    dropInTapDidNotSpawn = false;
+                    dropInMidProgressSeen = false;
+                    dropInObservedMidProgress = 0f;
+                    pushVirt(VIRT_P2_UID, Set.of("start"), Map.of());
+                } else if (phaseTicks == 4) {
+                    // Release after a brief 3-tick tap: must NOT spawn P2 or flash the HUD overlay
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                    dropInTapDidNotSpawn = SplitSessionManager.get().playerCount() == 1
+                            && dev.tandemcraft.input.InputRouter.get().activeDropInProgress() == null;
+                } else if (phaseTicks == 7) {
+                    // Begin continuous Hold-START
+                    pushVirt(VIRT_P2_UID, Set.of("start"), Map.of());
+                } else if (phaseTicks == 18) {
+                    // ~11 ticks held: progress bar should be active and partway filled
+                    var prog = dev.tandemcraft.input.InputRouter.get().activeDropInProgress();
+                    if (prog != null && prog.targetPlayerNumber() == 2) {
+                        dropInObservedMidProgress = prog.progress();
+                        dropInMidProgressSeen = prog.progress() >= 0.2f && prog.progress() < 0.85f;
+                    }
+                } else if (phaseTicks == 40) {
+                    // ~33 ticks held (>= 30 ticks): P2 must have joined cleanly
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                    boolean joinedAfterHold = SplitSessionManager.get().playerCount() == 2
+                            && dev.tandemcraft.input.InputRouter.get().activeDropInProgress() == null;
+                    boolean ok = dropInTapDidNotSpawn && dropInMidProgressSeen && joinedAfterHold;
+                    recordResult(
+                            "11b_drop_in_requires_hold_start_and_shows_progress",
+                            ok,
+                            String.format("tapIgnored=%s, midProgressSeen=%s (%.2f), joinedAfterHold=%s, slotCount=%d",
+                                    dropInTapDidNotSpawn, dropInMidProgressSeen, dropInObservedMidProgress,
+                                    joinedAfterHold, SplitSessionManager.get().playerCount())
+                    );
+                    while (SplitSessionManager.get().playerCount() > 1) {
+                        SplitSessionManager.get().removeSecondaryPlayer(SplitSessionManager.get().playerCount() - 1);
+                    }
+                    ControlifyBridge.unregisterVirtualController(VIRT_P2_UID);
+                    transitionTo(Phase.TEST_12_PRECONFIG_DISCONNECT);
+                }
             }
 
             // --- TEST 12: Pre-configuring P2 & P3 on Title Screen BEFORE loading a world ---

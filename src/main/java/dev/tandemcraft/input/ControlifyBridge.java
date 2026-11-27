@@ -65,6 +65,24 @@ public final class ControlifyBridge {
         return Impl.pollDropInController();
     }
 
+    /**
+     * Returns all unclaimed Controlify controllers that currently have their Pause/Start
+     * button held down on this tick.
+     */
+    public static List<InputDevice.ControlifyController> getUnclaimedControllersHoldingDropIn() {
+        if (!isAvailable()) return List.of();
+        return Impl.getUnclaimedControllersHoldingDropIn();
+    }
+
+    /**
+     * Returns Controlify's currently active single-player controller if Controlify is in
+     * controller/mixed input mode, or empty when in keyboard+mouse mode or managed split-screen.
+     */
+    public static Optional<InputDevice.ControlifyController> getActiveSinglePlayerController() {
+        if (!isAvailable()) return Optional.empty();
+        return Impl.getActiveSinglePlayerController();
+    }
+
     public static boolean claimController(String controllerUid, String slotId) {
         if (!isAvailable()) return false;
         return Impl.claimController(controllerUid, slotId);
@@ -194,6 +212,26 @@ public final class ControlifyBridge {
                 }
             }
             return Optional.empty();
+        }
+
+        static List<InputDevice.ControlifyController> getUnclaimedControllersHoldingDropIn() {
+            ControlifyMultiplayerApi api = ControlifyMultiplayerApi.get();
+            List<InputDevice.ControlifyController> holding = new ArrayList<>();
+            for (ControllerEntity c : api.getUnclaimedControllers()) {
+                if (dev.isxander.controlify.bindings.ControlifyBindings.PAUSE.on(c).digitalNow()) {
+                    holding.add(new InputDevice.ControlifyController(c.uid(), c.name()));
+                }
+            }
+            return holding;
+        }
+
+        static Optional<InputDevice.ControlifyController> getActiveSinglePlayerController() {
+            var api = dev.isxander.controlify.api.ControlifyApi.get();
+            if (!api.currentInputMode().isController()) {
+                return Optional.empty();
+            }
+            return api.getCurrentController()
+                    .map(c -> new InputDevice.ControlifyController(c.uid(), c.name()));
         }
 
         static boolean claimController(String controllerUid, String slotId) {

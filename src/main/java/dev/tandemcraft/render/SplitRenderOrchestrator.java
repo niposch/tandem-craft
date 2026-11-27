@@ -8,7 +8,9 @@ import com.mojang.blaze3d.vertex.VertexSorting;
 import dev.tandemcraft.TandemConfig;
 import dev.tandemcraft.context.ContextManager;
 import dev.tandemcraft.input.ControlifyBridge;
+import dev.tandemcraft.input.InputRouter;
 import dev.tandemcraft.mixin.accessor.MinecraftAccessor;
+import dev.tandemcraft.ui.DropInOverlay;
 import dev.tandemcraft.render.backend.RendererRegistry;
 import dev.tandemcraft.render.output.RenderOutput;
 import dev.tandemcraft.render.output.SingleWindowSplitOutput;
@@ -238,6 +240,16 @@ public final class SplitRenderOrchestrator {
                 }
             }
             renderOutput.endFrame(slots, mainTarget, totalWidth, totalHeight);
+            if (InputRouter.get().activeDropInProgress() != null) {
+                mainTarget.bindWrite(true);
+                RenderSystem.viewport(0, 0, totalWidth, totalHeight);
+                BufferUploader.reset();
+                withGuiOrtho(minecraft, () -> {
+                    GuiGraphics graphics = new GuiGraphics(minecraft, minecraft.renderBuffers().bufferSource());
+                    DropInOverlay.render(graphics);
+                    graphics.flush();
+                });
+            }
             splitFramesRendered++;
 
             Path capturePath = this.pendingFrameCapturePath;
