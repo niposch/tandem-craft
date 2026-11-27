@@ -73,13 +73,25 @@ public final class SplitSessionManager {
     }
 
     /**
+     * True as soon as 2+ player slots exist and a world is loaded or loading ({@code mc.level != null}),
+     * even before {@code mc.player} finishes constructing during login/respawn transitions.
+     * Drives Controlify's managed two-phase multiplayer mode without login-order races.
+     */
+    public boolean isManagedInWorld() {
+        ensurePrimarySlot();
+        if (slots.size() <= 1) return false;
+        Minecraft mc = Minecraft.getInstance();
+        return mc != null && mc.level != null;
+    }
+
+    /**
      * True when at least one secondary player slot exists and split-screen rendering should engage.
      */
     public boolean isSplitScreenActive() {
         ensurePrimarySlot();
         if (slots.size() <= 1) return false;
         Minecraft mc = Minecraft.getInstance();
-        return mc.level != null && mc.player != null;
+        return mc != null && mc.level != null && mc.player != null;
     }
 
     /**
@@ -195,6 +207,7 @@ public final class SplitSessionManager {
             }
             slot.setInputDevice(device);
             slot.context().setControlifySession(null);
+            ensurePlainKeyboardInput(slot);
             syncControlifyMultiplayerState();
             return;
         }
@@ -211,8 +224,9 @@ public final class SplitSessionManager {
             }
             ControlifyBridge.claimController(controller.controllerUid(), slot.slotId());
             slot.setInputDevice(controller);
-            boolean allowKbFallback = slot.isPrimary();
-            Object session = ControlifyBridge.createSession(slot.slotId(), controller.controllerUid(), allowKbFallback);
+            // Every controller-bound slot in split-screen uses strict controller-only input
+            // (allowKeyboardFallback = false) so KB+M never bleeds into controller slots.
+            Object session = ControlifyBridge.createSession(slot.slotId(), controller.controllerUid(), false);
             slot.context().setControlifySession(session);
             syncControlifyMultiplayerState();
             return;
@@ -220,22 +234,45 @@ public final class SplitSessionManager {
 
         slot.setInputDevice(InputDevice.Unassigned.INSTANCE);
         slot.context().setControlifySession(null);
+        ensurePlainKeyboardInput(slot);
         syncControlifyMultiplayerState();
     }
 
     /**
-     * Synchronizes Controlify's multiplayer isolation with whether split-screen is actively in-world.
-     * On the Title Screen / main menus (not in-world), keeps multiplayer mode off so any controller
-     * can still freely navigate menus even after being pre-assigned to Player 2.
-     * In-world with 2+ players, isolates secondary controllers and locks Primary to KEYBOARD_MOUSE
-     * when Player 1 owns Keyboard+Mouse so Controlify never adds controller glyphs to Player 1.
+     * Synchronizes Controlify's managed two-phase multiplayer mode with whether split-screen is
+     * active in a loaded/loading world.
+     * On the Title Screen / main menus ({@code mc.level == null}), managed mode stays off so any
+     * controller can navigate menus freely even after being pre-assigned to P2/P3.
+     * The instant a world starts loading with 2+ slots, managed mode engages so Controlify's
+     * global single-player auto-switcher stops and all slots route strictly through explicit sessions.
      */
     public void syncControlifyMultiplayerState() {
         ensurePrimarySlot();
-        boolean activeInWorld = isSplitScreenActive();
-        boolean primaryKbOnly = activeInWorld && primarySlot().inputDevice().isKeyboardMouse();
+        boolean managedInWorld = isManagedInWorld();
+        boolean primaryKbOnly = managedInWorld && primarySlot().inputDevice().isKeyboardMouse();
         ControlifyBridge.setPrimaryUsesKeyboardMouse(primaryKbOnly);
-        ControlifyBridge.setMultiplayerMode(activeInWorld);
+        ControlifyBridge.setMultiplayerMode(managedInWorld);
+
+        if (managedInWorld) {
+            for (PlayerSlot slot : slots) {
+                if (slot.inputDevice().isKeyboardMouse()) {
+                    ensurePlainKeyboardInput(slot);
+                }
+            }
+        }
+    }
+
+    /**
+     * Ensures a Keyboard+Mouse (or unassigned) slot uses plain {@link net.minecraft.client.player.KeyboardInput}
+     * and never a stale {@code DualInput} or {@code ControllerPlayerMovement} left over from menus or rebinding.
+     */
+    public void ensurePlainKeyboardInput(PlayerSlot slot) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.options == null) return;
+        net.minecraft.client.player.LocalPlayer player = slot.isPrimary() ? mc.player : slot.context().player();
+        if (player != null && player.input != null && player.input.getClass() != net.minecraft.client.player.KeyboardInput.class) {
+            player.input = new net.minecraft.client.player.KeyboardInput(mc.options);
+        }
     }
 
     public @Nullable PlayerSlot keyboardMouseOwner() {

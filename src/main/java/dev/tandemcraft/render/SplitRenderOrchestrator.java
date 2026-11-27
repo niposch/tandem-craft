@@ -171,7 +171,6 @@ public final class SplitRenderOrchestrator {
                         if (TandemConfig.get().showSlotBadges()) {
                             renderSlotBadge(minecraft, slot);
                         }
-                        renderControlifyOverlays(minecraft, slot, deltaTracker);
                     }
                 } catch (Throwable t) {
                     renderErrorCount++;
@@ -240,22 +239,6 @@ public final class SplitRenderOrchestrator {
             int textWidth = minecraft.font.width(label);
             graphics.fill(4, 4, 10 + textWidth, 16, 0x8810141B);
             graphics.drawString(minecraft.font, label, 7, 6, 0xFFE6EDF7, true);
-            graphics.flush();
-        });
-    }
-
-    private void renderControlifyOverlays(Minecraft minecraft, PlayerSlot slot, DeltaTracker deltaTracker) {
-        Object controlifySession = slot.context().controlifySession();
-        if (controlifySession == null || slot.isPrimary()) return;
-
-        withGuiOrtho(minecraft, () -> {
-            GuiGraphics graphics = new GuiGraphics(minecraft, minecraft.renderBuffers().bufferSource());
-            float partialTick = deltaTracker.getGameTimeDeltaPartialTick(false);
-            if (minecraft.screen != null) {
-                ControlifyBridge.renderSessionScreenOverlay(controlifySession, graphics, 0, 0, partialTick);
-            } else {
-                ControlifyBridge.renderSessionHudGuide(controlifySession, graphics, partialTick);
-            }
             graphics.flush();
         });
     }

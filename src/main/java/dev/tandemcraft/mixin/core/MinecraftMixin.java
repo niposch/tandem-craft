@@ -124,14 +124,18 @@ public abstract class MinecraftMixin {
             this.pause = false;
         }
 
-        // 1. Primary player tick (full vanilla tick + global singletons)
+        // 1. Keep Controlify's managed split-screen state synchronized BEFORE Primary ticks
+        //    so Controlify's client-tick-start hook never auto-switches controllers in-world.
+        SplitSessionManager.get().syncControlifyMultiplayerState();
+
+        // 2. Primary player tick (full vanilla tick + global singletons)
         self.tick();
 
-        // 2. Tick secondary network connections & Controlify controller sessions
+        // 3. Tick secondary network connections & unified per-slot Controlify controller sessions
         SessionConnector.get().tickSecondaryConnections();
         InputRouter.get().tickInputs(self);
 
-        // 3. Run vanilla Minecraft.tick() for every connected in-world secondary player
+        // 4. Run vanilla Minecraft.tick() for every connected in-world secondary player
         for (PlayerSlot secondary : SplitSessionManager.get().secondarySlots()) {
             if (secondary.connectionState() != ConnectionState.CONNECTED || !secondary.isInWorld()) {
                 continue;
@@ -267,7 +271,7 @@ public abstract class MinecraftMixin {
     )
     private void tandem$renderSplitScreenViewports(GameRenderer gameRenderer, DeltaTracker deltaTracker, boolean renderLevel) {
         Minecraft self = (Minecraft) (Object) this;
-        InputRouter.get().processSecondaryLook(deltaTracker.getGameTimeDeltaTicks());
+        InputRouter.get().processControllerLook(deltaTracker.getGameTimeDeltaTicks());
         if (!SplitRenderOrchestrator.get().renderSplitFrame(self, deltaTracker, renderLevel)) {
             gameRenderer.render(deltaTracker, renderLevel);
         }

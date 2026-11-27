@@ -1,6 +1,7 @@
 package dev.tandemcraft.testing;
 
 import dev.tandemcraft.TandemConfig;
+import dev.tandemcraft.audio.SplitAudioEngine;
 import dev.tandemcraft.context.ContextManager;
 import dev.tandemcraft.input.ControlifyBridge;
 import dev.tandemcraft.input.InputDevice;
@@ -99,10 +100,20 @@ public final class IntegrationTestRunner {
         TEST_09_THREE_PLAYER_JOIN_WAIT,
         TEST_09_LAYOUT_CYCLE,
         TEST_09B_HUB_SCREEN_VERIFY,
+        TEST_09C_3P_CROSS_ISOLATION_SETUP,
+        TEST_09C_3P_CROSS_ISOLATION_P2_INPUT,
+        TEST_09C_3P_CROSS_ISOLATION_P3_INPUT,
+        TEST_09D_WORLD_TIME_SYNC_START,
+        TEST_09D_WORLD_TIME_SYNC_VERIFY,
+        TEST_09E_SOUND_DEDUP_AND_REMAP,
         TEST_10_SECONDARY_DISCONNECT_START,
         TEST_10_SECONDARY_DISCONNECT_VERIFY,
         TEST_11_HOT_LEAVE_START,
         TEST_11_HOT_LEAVE_VERIFY,
+        TEST_12_PRECONFIG_DISCONNECT,
+        TEST_12_PRECONFIG_ON_TITLE,
+        TEST_12_PRECONFIG_WAIT_WORLD,
+        TEST_12_PRECONFIG_ISOLATION_VERIFY,
         DISCONNECT_WORLD,
         WAIT_DISCONNECT_AND_EXIT,
         FINISHED
@@ -119,12 +130,15 @@ public final class IntegrationTestRunner {
     // Shared test state across multi-tick phases
     private PlayerSlot p2Slot;
     private PlayerSlot p3Slot;
-    private double p1StartX, p1StartZ, p2StartX, p2StartZ;
+    private double p1StartX, p1StartZ, p2StartX, p2StartZ, p3StartX, p3StartZ;
     private double p2StartY;
     private boolean p2ObservedJump;
     private boolean p2ObservedSwing;
     private boolean p1ObservedSwingDuringP2Attack;
-    private float p1StartYaw, p2StartYaw;
+    private float p1StartYaw, p2StartYaw, p3StartYaw;
+    private boolean p3TestP1PausedAfterP2Back;
+    private boolean p3TestP3PausedAfterP2Back;
+    private boolean preConfigMenuModeOffOnTitle;
     private int layoutCycleIndex = 0;
     private static final SplitLayoutMode[] LAYOUTS_TO_TEST = {
             SplitLayoutMode.AUTO,
@@ -878,6 +892,190 @@ public final class IntegrationTestRunner {
                         String.format("hubOpenedByMouseClick=%s, mcNotPaused=%s, renderErrors=%d",
                                 isHubOpen, notPausedDuringP1Menu, renderErrors)
                 );
+                transitionTo(Phase.TEST_09C_3P_CROSS_ISOLATION_SETUP);
+            }
+
+            // --- TEST 09c: 3-player cross-controller + Esc/B menu isolation ---
+            case TEST_09C_3P_CROSS_ISOLATION_SETUP -> {
+                if (phaseTicks == 1) {
+                    // Open PauseScreen on P1 AND PauseScreen on P3 while P2 is in-world
+                    mc.setScreen(new PauseScreen(true));
+                    try (ContextManager.Scope ignored = ContextManager.push(p3Slot, true)) {
+                        mc.setScreen(new PauseScreen(true));
+                    }
+                    mc.player.setDeltaMovement(0, mc.player.getDeltaMovement().y, 0);
+                    p2Slot.context().player().setDeltaMovement(0, p2Slot.context().player().getDeltaMovement().y, 0);
+                    p3Slot.context().player().setDeltaMovement(0, p3Slot.context().player().getDeltaMovement().y, 0);
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                    pushVirt(VIRT_P3_UID, Set.of(), Map.of());
+                } else if (phaseTicks >= 4) {
+                    p1StartX = mc.player.getX();
+                    p1StartZ = mc.player.getZ();
+                    p1StartYaw = mc.player.getYRot();
+                    p2StartX = p2Slot.context().player().getX();
+                    p2StartZ = p2Slot.context().player().getZ();
+                    p2StartYaw = p2Slot.context().player().getYRot();
+                    p3StartX = p3Slot.context().player().getX();
+                    p3StartZ = p3Slot.context().player().getZ();
+                    p3StartYaw = p3Slot.context().player().getYRot();
+                    transitionTo(Phase.TEST_09C_3P_CROSS_ISOLATION_P2_INPUT);
+                }
+            }
+            case TEST_09C_3P_CROSS_ISOLATION_P2_INPUT -> {
+                // Press B (east / GUI_BACK) + move & look on P2 while P1 and P3 have PauseScreen open
+                if (phaseTicks <= 3) {
+                    pushVirt(VIRT_P2_UID, Set.of("east"), Map.of("left_stick_up", 1.0f, "right_stick_right", 1.0f));
+                } else if (phaseTicks <= 12) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of("left_stick_up", 1.0f, "right_stick_right", 1.0f));
+                } else if (phaseTicks == 13) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                } else if (phaseTicks >= 15) {
+                    p3TestP1PausedAfterP2Back = mc.screen instanceof PauseScreen;
+                    p3TestP3PausedAfterP2Back = p3Slot.context().screen() instanceof PauseScreen;
+
+                    double p1Dist = Math.hypot(mc.player.getX() - p1StartX, mc.player.getZ() - p1StartZ);
+                    float p1Yaw = Math.abs(mc.player.getYRot() - p1StartYaw);
+                    double p2Dist = Math.hypot(p2Slot.context().player().getX() - p2StartX, p2Slot.context().player().getZ() - p2StartZ);
+                    float p2Yaw = Math.abs(p2Slot.context().player().getYRot() - p2StartYaw);
+                    double p3Dist = Math.hypot(p3Slot.context().player().getX() - p3StartX, p3Slot.context().player().getZ() - p3StartZ);
+                    float p3Yaw = Math.abs(p3Slot.context().player().getYRot() - p3StartYaw);
+
+                    if (!(p3TestP1PausedAfterP2Back && p3TestP3PausedAfterP2Back
+                            && p2Dist > 0.15 && p2Yaw > 3.0f
+                            && p1Dist < 0.05 && p1Yaw < 0.05f
+                            && p3Dist < 0.05 && p3Yaw < 0.05f)) {
+                        recordResult("09c_3p_cross_controller_and_esc_isolation", false,
+                                String.format("P2 phase failed: p1Paused=%s, p3Paused=%s, p1=(%.3f,%.2f), p2=(%.3f,%.2f), p3=(%.3f,%.2f)",
+                                        p3TestP1PausedAfterP2Back, p3TestP3PausedAfterP2Back,
+                                        p1Dist, p1Yaw, p2Dist, p2Yaw, p3Dist, p3Yaw));
+                        mc.setScreen(null);
+                        try (ContextManager.Scope ignored = ContextManager.push(p3Slot, true)) { mc.setScreen(null); }
+                        transitionTo(Phase.TEST_09D_WORLD_TIME_SYNC_START);
+                        return;
+                    }
+
+                    // Now close P1 & P3 PauseScreens and drive P3's controller; verify P1 & P2 stay still!
+                    mc.setScreen(null);
+                    try (ContextManager.Scope ignored = ContextManager.push(p3Slot, true)) { mc.setScreen(null); }
+                    p2Slot.context().player().setDeltaMovement(0, p2Slot.context().player().getDeltaMovement().y, 0);
+                    transitionTo(Phase.TEST_09C_3P_CROSS_ISOLATION_P3_INPUT);
+                }
+            }
+            case TEST_09C_3P_CROSS_ISOLATION_P3_INPUT -> {
+                if (phaseTicks == 3) {
+                    p1StartX = mc.player.getX();
+                    p1StartZ = mc.player.getZ();
+                    p1StartYaw = mc.player.getYRot();
+                    p2StartX = p2Slot.context().player().getX();
+                    p2StartZ = p2Slot.context().player().getZ();
+                    p2StartYaw = p2Slot.context().player().getYRot();
+                    p3StartX = p3Slot.context().player().getX();
+                    p3StartZ = p3Slot.context().player().getZ();
+                    p3StartYaw = p3Slot.context().player().getYRot();
+                } else if (phaseTicks >= 4 && phaseTicks <= 15) {
+                    pushVirt(VIRT_P3_UID, Set.of(), Map.of("left_stick_up", 1.0f, "right_stick_left", 1.0f));
+                } else if (phaseTicks == 16) {
+                    pushVirt(VIRT_P3_UID, Set.of(), Map.of());
+                } else if (phaseTicks >= 18) {
+                    double p1Dist = Math.hypot(mc.player.getX() - p1StartX, mc.player.getZ() - p1StartZ);
+                    float p1Yaw = Math.abs(mc.player.getYRot() - p1StartYaw);
+                    double p2Dist = Math.hypot(p2Slot.context().player().getX() - p2StartX, p2Slot.context().player().getZ() - p2StartZ);
+                    float p2Yaw = Math.abs(p2Slot.context().player().getYRot() - p2StartYaw);
+                    double p3Dist = Math.hypot(p3Slot.context().player().getX() - p3StartX, p3Slot.context().player().getZ() - p3StartZ);
+                    float p3Yaw = Math.abs(p3Slot.context().player().getYRot() - p3StartYaw);
+                    boolean p1PlainKb = mc.player.input != null && mc.player.input.getClass() == net.minecraft.client.player.KeyboardInput.class;
+
+                    boolean ok = p3TestP1PausedAfterP2Back && p3TestP3PausedAfterP2Back
+                            && p1PlainKb
+                            && p3Dist > 0.15 && p3Yaw > 3.0f
+                            && p1Dist < 0.05 && p1Yaw < 0.05f
+                            && p2Dist < 0.05 && p2Yaw < 0.05f;
+                    recordResult(
+                            "09c_3p_cross_controller_and_esc_isolation",
+                            ok,
+                            String.format("p1PausedKept=%s, p3PausedKept=%s, p1PlainKb=%s, p3=(%.3f,%.2f), p1=(%.3f,%.2f), p2=(%.3f,%.2f)",
+                                    p3TestP1PausedAfterP2Back, p3TestP3PausedAfterP2Back, p1PlainKb,
+                                    p3Dist, p3Yaw, p1Dist, p1Yaw, p2Dist, p2Yaw)
+                    );
+                    transitionTo(Phase.TEST_09D_WORLD_TIME_SYNC_START);
+                }
+            }
+
+            // --- TEST 09d: World time sync across P1, P2, P3 (NeoForge ClientboundCustomSetTimePayload) ---
+            case TEST_09D_WORLD_TIME_SYNC_START -> {
+                if (phaseTicks == 1) {
+                    IntegratedServer server = mc.getSingleplayerServer();
+                    if (server != null) {
+                        server.execute(() -> {
+                            var overworld = server.overworld();
+                            overworld.setDayTime(18000L); // Midnight!
+                        });
+                    }
+                    transitionTo(Phase.TEST_09D_WORLD_TIME_SYNC_VERIFY);
+                }
+            }
+            case TEST_09D_WORLD_TIME_SYNC_VERIFY -> {
+                if (phaseTicks < 28) return; // allow server 20-tick time sync packet to arrive & process on all clients
+                long p1Time = mc.level.getDayTime();
+                long p2Time = p2Slot.context().level().getDayTime();
+                long p3Time = p3Slot.context().level().getDayTime();
+                boolean p1Night = p1Time >= 18000L && p1Time < 18200L;
+                boolean p2Synced = Math.abs(p2Time - p1Time) <= 5L;
+                boolean p3Synced = Math.abs(p3Time - p1Time) <= 5L;
+                boolean ok = p1Night && p2Synced && p3Synced;
+                recordResult(
+                        "09d_world_time_synced_across_all_players",
+                        ok,
+                        String.format("p1DayTime=%d, p2DayTime=%d, p3DayTime=%d", p1Time, p2Time, p3Time)
+                );
+                transitionTo(Phase.TEST_09E_SOUND_DEDUP_AND_REMAP);
+            }
+
+            // --- TEST 09e: Split-screen sound deduplication & closest-player spatial remapping ---
+            case TEST_09E_SOUND_DEDUP_AND_REMAP -> {
+                SplitAudioEngine audio = SplitAudioEngine.get();
+                audio.resetDiagnostics();
+                var sound1 = new net.minecraft.client.resources.sounds.SimpleSoundInstance(
+                        net.minecraft.sounds.SoundEvents.STONE_BREAK,
+                        net.minecraft.sounds.SoundSource.BLOCKS,
+                        1.0f, 1.0f,
+                        net.minecraft.util.RandomSource.create(),
+                        12.0, -60.0, 12.0
+                );
+                var sound2 = new net.minecraft.client.resources.sounds.SimpleSoundInstance(
+                        net.minecraft.sounds.SoundEvents.STONE_BREAK,
+                        net.minecraft.sounds.SoundSource.BLOCKS,
+                        1.0f, 1.0f,
+                        net.minecraft.util.RandomSource.create(),
+                        12.0, -60.0, 12.0
+                );
+                var sound3 = new net.minecraft.client.resources.sounds.SimpleSoundInstance(
+                        net.minecraft.sounds.SoundEvents.STONE_BREAK,
+                        net.minecraft.sounds.SoundSource.BLOCKS,
+                        1.0f, 1.0f,
+                        net.minecraft.util.RandomSource.create(),
+                        12.0, -60.0, 12.0
+                );
+                mc.getSoundManager().play(sound1);
+                mc.getSoundManager().play(sound2);
+                mc.getSoundManager().play(sound3);
+
+                long allowed = audio.allowedCount();
+                long suppressed = audio.suppressedCount();
+
+                // Verify spatial remap brings a sound right at P2's feet closer to the Primary OpenAL listener
+                net.minecraft.world.phys.Vec3 p1Eye = mc.player.getEyePosition();
+                net.minecraft.world.phys.Vec3 p2Eye = p2Slot.context().player().getEyePosition();
+                net.minecraft.world.phys.Vec3 remapped = audio.remapSoundPosition(p2Eye, p1Eye);
+                boolean remappedToListener = remapped.distanceTo(p1Eye) < 0.05;
+
+                boolean ok = allowed >= 1 && suppressed >= 2 && remappedToListener;
+                recordResult(
+                        "09e_sound_deduplication_and_spatial_remap",
+                        ok,
+                        String.format("allowed=%d, suppressed=%d, remappedDistToListener=%.4f",
+                                allowed, suppressed, remapped.distanceTo(p1Eye))
+                );
                 transitionTo(Phase.TEST_10_SECONDARY_DISCONNECT_START);
             }
 
@@ -937,7 +1135,97 @@ public final class IntegrationTestRunner {
                         String.format("splitActive=%s, slotCount=%d, serverPlayers=%d, renderErrors=%d",
                                 !inactive, slotCount, serverPlayers, renderErrors)
                 );
-                transitionTo(Phase.DISCONNECT_WORLD);
+                transitionTo(Phase.TEST_12_PRECONFIG_DISCONNECT);
+            }
+
+            // --- TEST 12: Pre-configuring P2 & P3 on Title Screen BEFORE loading a world ---
+            case TEST_12_PRECONFIG_DISCONNECT -> {
+                if (phaseTicks == 1) {
+                    if (mc.level != null) {
+                        mc.level.disconnect();
+                        mc.disconnect();
+                    }
+                } else if ((mc.level == null && mc.getSingleplayerServer() == null && mc.screen instanceof TitleScreen && phaseTicks >= 5) || phaseTicks >= 100) {
+                    transitionTo(Phase.TEST_12_PRECONFIG_ON_TITLE);
+                }
+            }
+            case TEST_12_PRECONFIG_ON_TITLE -> {
+                if (phaseTicks == 1) {
+                    InputDevice.ControlifyController virtP2 = ControlifyBridge.registerVirtualController(VIRT_P2_UID, "Virtual Gamepad P2");
+                    InputDevice.ControlifyController virtP3 = ControlifyBridge.registerVirtualController(VIRT_P3_UID, "Virtual Gamepad P3");
+                    p2Slot = SplitSessionManager.get().addSecondaryPlayer("Player2", virtP2).orElse(null);
+                    p3Slot = SplitSessionManager.get().addSecondaryPlayer("Player3", virtP3).orElse(null);
+                    // On Title Screen (mc.level == null), managed multiplayer mode MUST stay off so controllers can navigate menus!
+                    preConfigMenuModeOffOnTitle = !ControlifyBridge.isMultiplayerMode();
+                    mc.createWorldOpenFlows().openWorld(TEST_WORLD_NAME, () -> mc.setScreen(new TitleScreen()));
+                    transitionTo(Phase.TEST_12_PRECONFIG_WAIT_WORLD);
+                }
+            }
+            case TEST_12_PRECONFIG_WAIT_WORLD -> {
+                if (mc.level != null && mc.player != null && mc.screen == null
+                        && p2Slot != null && p2Slot.connectionState() == ConnectionState.CONNECTED && p2Slot.isInWorld()
+                        && p3Slot != null && p3Slot.connectionState() == ConnectionState.CONNECTED && p3Slot.isInWorld()) {
+                    if (phaseTicks >= 10) {
+                        mc.player.setDeltaMovement(0, mc.player.getDeltaMovement().y, 0);
+                        p2Slot.context().player().setDeltaMovement(0, p2Slot.context().player().getDeltaMovement().y, 0);
+                        p3Slot.context().player().setDeltaMovement(0, p3Slot.context().player().getDeltaMovement().y, 0);
+                        p1StartX = mc.player.getX();
+                        p1StartZ = mc.player.getZ();
+                        p1StartYaw = mc.player.getYRot();
+                        p2StartX = p2Slot.context().player().getX();
+                        p2StartZ = p2Slot.context().player().getZ();
+                        p2StartYaw = p2Slot.context().player().getYRot();
+                        p3StartX = p3Slot.context().player().getX();
+                        p3StartZ = p3Slot.context().player().getZ();
+                        p3StartYaw = p3Slot.context().player().getYRot();
+                        transitionTo(Phase.TEST_12_PRECONFIG_ISOLATION_VERIFY);
+                    }
+                } else if (phaseTicks > 300) {
+                    recordResult("12_title_screen_pre_config_world_join_isolation", false,
+                            "Timed out waiting for pre-configured 3P world load");
+                    transitionTo(Phase.DISCONNECT_WORLD);
+                }
+            }
+            case TEST_12_PRECONFIG_ISOLATION_VERIFY -> {
+                if (phaseTicks <= 12) {
+                    // Drive BOTH P2 and P3 controllers simultaneously right after Title-Screen world join!
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of("left_stick_up", 1.0f, "right_stick_right", 1.0f));
+                    pushVirt(VIRT_P3_UID, Set.of(), Map.of("left_stick_up", 1.0f, "right_stick_left", 1.0f));
+                } else if (phaseTicks == 13) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                    pushVirt(VIRT_P3_UID, Set.of(), Map.of());
+                } else if (phaseTicks >= 15) {
+                    boolean multiplayerEngaged = ControlifyBridge.isMultiplayerMode();
+                    boolean primaryKbOnly = ControlifyBridge.isPrimaryInKeyboardMouseMode();
+                    boolean p1PlainKb = mc.player.input != null && mc.player.input.getClass() == net.minecraft.client.player.KeyboardInput.class;
+                    double p1Dist = Math.hypot(mc.player.getX() - p1StartX, mc.player.getZ() - p1StartZ);
+                    float p1Yaw = Math.abs(mc.player.getYRot() - p1StartYaw);
+                    double p2Dist = Math.hypot(p2Slot.context().player().getX() - p2StartX, p2Slot.context().player().getZ() - p2StartZ);
+                    float p2Yaw = Math.abs(p2Slot.context().player().getYRot() - p2StartYaw);
+                    double p3Dist = Math.hypot(p3Slot.context().player().getX() - p3StartX, p3Slot.context().player().getZ() - p3StartZ);
+                    float p3Yaw = Math.abs(p3Slot.context().player().getYRot() - p3StartYaw);
+
+                    boolean ok = preConfigMenuModeOffOnTitle
+                            && multiplayerEngaged
+                            && primaryKbOnly
+                            && p1PlainKb
+                            && p1Dist < 0.05 && p1Yaw < 0.05f
+                            && p2Dist > 0.15 && p2Yaw > 3.0f
+                            && p3Dist > 0.15 && p3Yaw > 3.0f;
+                    recordResult(
+                            "12_title_screen_pre_config_world_join_isolation",
+                            ok,
+                            String.format("menuOffOnTitle=%s, mpEngaged=%s, p1KbOnly=%s, p1PlainKb=%s, p1=(%.3f,%.2f), p2=(%.3f,%.2f), p3=(%.3f,%.2f)",
+                                    preConfigMenuModeOffOnTitle, multiplayerEngaged, primaryKbOnly, p1PlainKb,
+                                    p1Dist, p1Yaw, p2Dist, p2Yaw, p3Dist, p3Yaw)
+                    );
+                    while (SplitSessionManager.get().playerCount() > 1) {
+                        SplitSessionManager.get().removeSecondaryPlayer(SplitSessionManager.get().playerCount() - 1);
+                    }
+                    p2Slot = null;
+                    p3Slot = null;
+                    transitionTo(Phase.DISCONNECT_WORLD);
+                }
             }
 
             case DISCONNECT_WORLD -> {

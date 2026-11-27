@@ -13,6 +13,7 @@
     "accessor.ServerConnectionListenerAccessor",
     "core.ChannelMixin",
     "core.ClientPacketListenerMixin",
+    "core.ClientPayloadContextMixin",
     "core.ConnectionMixin",
     "core.GameRendererMixin",
     "core.KeyboardHandlerMixin",
@@ -20,6 +21,7 @@
     "core.MouseHandlerMixin",
     "core.PacketUtilsMixin",
     "core.PauseScreenMixin",
+    "core.SoundEngineMixin",
     "core.TitleScreenMixin",
     "core.TutorialMixin",
     "core.WindowMixin"

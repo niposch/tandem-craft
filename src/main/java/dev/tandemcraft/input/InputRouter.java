@@ -13,10 +13,12 @@ import org.slf4j.LoggerFactory;
 import java.util.Optional;
 
 /**
- * Routes inputs across local player slots:
- * - Keyboard + Mouse (GLFW) routes strictly to the slot owning {@link InputDevice.KeyboardMouse}.
- * - Controlify controllers tick inside each slot's {@link ContextManager} scope.
- * - Unclaimed controllers are polled for the Drop-In Quick Join trigger ({@code START}).
+ * Unified per-slot input router for all local split-screen players (Slots 0..3):
+ * - Enforces Controlify's managed two-phase multiplayer invariant every tick.
+ * - Routes GLFW Keyboard + Mouse strictly to the slot owning {@link InputDevice.KeyboardMouse}.
+ * - Ticks Controlify sessions symmetrically for EVERY controller-bound slot (including Player 1
+ *   when Player 1 uses a controller) inside that slot's isolated {@link ContextManager} scope.
+ * - Polls unclaimed controllers for the Drop-In Quick Join trigger ({@code START}).
  */
 public final class InputRouter {
     private static final Logger LOGGER = LoggerFactory.getLogger("TandemCraft/Input");
@@ -29,12 +31,17 @@ public final class InputRouter {
     }
 
     /**
-     * Called once per client tick to poll drop-in controllers and tick secondary player inputs.
+     * Called once per client tick to enforce managed session ownership, poll drop-in controllers,
+     * and tick every controller-bound player slot (P1..P4) inside its isolated context scope.
      */
     public void tickInputs(Minecraft minecraft) {
         SplitSessionManager manager = SplitSessionManager.get();
 
-        // 1. Poll unclaimed Controlify controllers for Drop-In Quick Join
+        // 1. Always enforce the managed multiplayer invariant so world-join/respawn transitions
+        //    can never leave Controlify's single-player auto-switcher running in split-screen.
+        manager.syncControlifyMultiplayerState();
+
+        // 2. Poll unclaimed Controlify controllers for Drop-In Quick Join
         if (TandemConfig.get().dropInWithStartEnabled()
                 && manager.playerCount() < TandemConfig.get().maxPlayers()
                 && minecraft.level != null) {
@@ -46,34 +53,61 @@ public final class InputRouter {
             }
         }
 
-        // 2. Tick Controlify sessions for all connected secondary players inside their ContextScope
-        boolean outOfFocus = !IntegrationTestMode.isEnabled() && !minecraft.isWindowActive();
-        for (PlayerSlot secondary : manager.secondarySlots()) {
-            if (secondary.connectionState() != ConnectionState.CONNECTED) continue;
-            Object controlifySession = secondary.context().controlifySession();
-            if (controlifySession == null) continue;
+        if (!manager.isManagedInWorld()) {
+            return;
+        }
 
-            try (ContextManager.Scope ignored = ContextManager.push(secondary, true)) {
+        // 3. Tick Controlify sessions symmetrically for ALL controller-bound slots (P1..P4)
+        boolean outOfFocus = !IntegrationTestMode.isEnabled() && !minecraft.isWindowActive();
+        for (PlayerSlot slot : manager.slots()) {
+            if (!slot.isPrimary() && slot.connectionState() != ConnectionState.CONNECTED) {
+                continue;
+            }
+            if (!slot.isInWorld()) {
+                continue;
+            }
+            if (slot.inputDevice().isKeyboardMouse()) {
+                manager.ensurePlainKeyboardInput(slot);
+                continue;
+            }
+            Object controlifySession = slot.context().controlifySession();
+            if (controlifySession == null) {
+                continue;
+            }
+
+            try (ContextManager.Scope ignored = ContextManager.push(slot, true)) {
                 ControlifyBridge.tickSession(controlifySession, outOfFocus);
             } catch (Throwable t) {
-                LOGGER.error("Error ticking Controlify session for slot {}", secondary.playerNumber(), t);
+                LOGGER.error("Error ticking Controlify session for slot {}", slot.playerNumber(), t);
             }
         }
     }
 
     /**
-     * Applies per-frame smooth camera look (right stick / gyro / touchpad) for secondary players.
+     * Applies per-frame smooth camera look (right stick / gyro / touchpad) for ALL
+     * controller-bound player slots (P1..P4) when managed split-screen is active.
      */
-    public void processSecondaryLook(float deltaTicks) {
-        for (PlayerSlot secondary : SplitSessionManager.get().secondarySlots()) {
-            if (secondary.connectionState() != ConnectionState.CONNECTED || !secondary.isInWorld()) continue;
-            Object controlifySession = secondary.context().controlifySession();
-            if (controlifySession == null) continue;
+    public void processControllerLook(float deltaTicks) {
+        SplitSessionManager manager = SplitSessionManager.get();
+        if (!manager.isManagedInWorld()) {
+            return;
+        }
+        for (PlayerSlot slot : manager.slots()) {
+            if (!slot.isPrimary() && slot.connectionState() != ConnectionState.CONNECTED) {
+                continue;
+            }
+            if (!slot.isInWorld()) {
+                continue;
+            }
+            Object controlifySession = slot.context().controlifySession();
+            if (controlifySession == null) {
+                continue;
+            }
 
-            try (ContextManager.Scope ignored = ContextManager.push(secondary, false)) {
+            try (ContextManager.Scope ignored = ContextManager.push(slot, false)) {
                 ControlifyBridge.processSessionLook(controlifySession, deltaTicks);
             } catch (Throwable t) {
-                LOGGER.error("Error processing look input for slot {}", secondary.playerNumber(), t);
+                LOGGER.error("Error processing look input for slot {}", slot.playerNumber(), t);
             }
         }
     }
@@ -84,7 +118,7 @@ public final class InputRouter {
      */
     public boolean shouldAcceptPrimaryGlfwInput() {
         SplitSessionManager manager = SplitSessionManager.get();
-        if (!manager.isSplitScreenActive()) {
+        if (!manager.isManagedInWorld()) {
             return true;
         }
         PlayerSlot owner = manager.keyboardMouseOwner();

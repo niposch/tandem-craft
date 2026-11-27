@@ -86,17 +86,20 @@ Designed around three clean extension points:
   - `ControlifyControllerDevice` (wraps a claimed `ControllerEntity` UID from our Controlify fork).
   - *(Future)* `RawInputKeyboardMouseDevice` (Windows `WM_INPUT` device-ID routed KB+M).
 - **`InputRouter`**:
-  - Ensures Slot 0's GLFW keyboard/mouse events only apply to the slot that owns `KeyboardMouseDevice`.
-  - Prevents secondary controller-only players from receiving Slot 0's `KeyboardInput` WASD movement.
+  - Enforces Controlify's two-phase managed multiplayer invariant (`isManagedInWorld()`, active whenever `slots.size() > 1 && mc.level != null`) every tick so Controlify's single-player auto-switcher never runs in-world (even when players are pre-configured on the Title Screen before joining a world).
+  - Routes GLFW keyboard/mouse events strictly to the slot owning `KeyboardMouseDevice`, and enforces plain `KeyboardInput` + an explicit `KEYBOARD_MOUSE` Controlify scope (`pushSession(null)`) for KB+M slots.
+  - Dispatches controller ticks (`tickSession`) and per-frame smooth look (`processControllerLook`) symmetrically for **all** controller-bound slots (`P1–P4`) exclusively inside each slot's `ContextManager` scope.
   - Polls unclaimed Controlify controllers each tick for the **Drop-In Quick Join** trigger (e.g., pressing `START` / `+` / `Options` while in-world).
+- **NeoForge Custom Payload Context Isolation (`ClientPayloadContextMixin`)**:
+  - Wraps NeoForge `ClientPayloadContext.enqueueWork(...)` tasks for secondary connections inside `ContextManager.push(slot, false)`, ensuring `ClientboundCustomSetTimePayload` (world day/night time sync), chunk auxiliary lighting, data attachments, and modded NeoForge payloads apply to the owning player's `ClientLevel`/`LocalPlayer`.
 - **Mixed Steam + Xbox Controller Support (Controlify Fork)**:
   - On Windows standalone launches, Controlify's `SteamHelper` initializes `SteamAPI_InitFlat` in an isolated `SteamKeeperMain` helper subprocess so Steam disables Desktop Mode on Steam Controllers without injecting `gameoverlayrenderer64.dll` into Minecraft's JVM (keeping native XInput/GameInput unhooked for Xbox/XInput controllers).
   - When launched through Steam with Steam Input enabled, Controlify preserves `SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD` for Xbox/generic controllers while opening Steam Controllers natively via HIDAPI and deduplicating redundant Steam Virtual Gamepads in `SDLControllerManager`.
 
 ### 6. Split-Screen Audio (`dev.tandemcraft.audio`)
-- **`SplitAudioEngine`**:
-  - OpenAL supports a single listener per audio context.
-  - Before a sound is played or its spatial position updated, Tandem Craft computes distances to all active local players in the same dimension and remaps the sound's effective listener-relative position to match the **closest local player** (classic console split-screen technique).
+- **`SplitAudioEngine` & `SoundEngineMixin`**:
+  - **Deduplication:** Suppresses duplicate one-shot positional world sounds received by multiple local clients within a 75ms window (keyed by `(location, source, quantizedPos)`) as well as duplicate active/queued looping, ticking, and ambient/music/weather sounds—preventing OpenAL's 247-voice pool from overflowing in 2–4 player worlds while preserving distinct UI sounds.
+  - **Closest-Player Spatial Remapping:** OpenAL supports a single listener per audio context; before a positional sound is played or ticked, `SoundEngineMixin` remaps its coordinate so its offset from the live OpenAL listener matches its offset from the **closest active local player** in the same dimension.
 
 ### 7. UX & Drop-In / Drop-Out (`dev.tandemcraft.ui`)
 - **Split-Screen Hub (`SplitScreenHubScreen`)**:
@@ -115,7 +118,7 @@ Designed around three clean extension points:
 - **`IntegrationTestMode` & `IntegrationTestRunner`**:
   - Activated exclusively by `-Dtandemcraft.integrationTest=true` via the `:1.21.1-neoforge:runIntegrationTest` Gradle task in an isolated `run-test/` game directory.
   - Disables NeoForge's early splash window (`earlyWindowControl = false`), creates a hidden unfocused GLFW window (`GLFW_VISIBLE = GLFW_FALSE`, `GLFW_FOCUSED = GLFW_FALSE`, `GLFW_FOCUS_ON_SHOW = GLFW_FALSE`), mutes audio (`soundCategory_master:0.0`), and disables OS cursor grabbing so full OpenGL 4.6 + Sodium 0.8 + Controlify tests run in the background without disrupting the user's desktop.
-  - Drives virtual Controlify controllers (`ControlifyMultiplayerApi.registerVirtualController` / `pushVirtualControllerState`) through 16 end-to-end scenarios covering Sodium 0.8 dual renderers, hot-join/hot-leave, split viewport auto-resizing and PauseScreen blur FBO integrity, Smart Pause, controller Pause/Inventory open/close + button clicking, mouse cursor/toast/KB+M primary isolation, FOV/hand/key/F5/F1/smoothCamera isolation, independent movement/look/jump/attack, 3-player layout cycling, real mouse clicks on P1's Pause menu, and secondary Save & Quit removal.
+  - Drives virtual Controlify controllers (`ControlifyMultiplayerApi.registerVirtualController` / `pushVirtualControllerState`) through 20 end-to-end scenarios covering Sodium 0.8 dual renderers, hot-join/hot-leave, Title-Screen pre-configuration -> world join isolation, 3-player cross-controller and Pause/B isolation, world-time sync across all players, sound deduplication & spatial remapping, split viewport auto-resizing and PauseScreen blur FBO integrity, Smart Pause, controller Pause/Inventory open/close + button clicking, mouse cursor/toast/KB+M primary isolation, FOV/hand/key/F5/F1/smoothCamera isolation, independent movement/look/jump/attack, 3-player layout cycling, real mouse clicks on P1's Pause menu, and secondary Save & Quit removal.
 
 ---
 

@@ -35,6 +35,11 @@ public final class ControlifyBridge {
         return available;
     }
 
+    public static boolean isMultiplayerMode() {
+        if (!isAvailable()) return false;
+        return Impl.isMultiplayerMode();
+    }
+
     public static void setMultiplayerMode(boolean enabled) {
         if (!isAvailable()) return;
         Impl.setMultiplayerMode(enabled);
@@ -81,7 +86,7 @@ public final class ControlifyBridge {
     }
 
     public static AutoCloseable pushSession(Object sessionObj) {
-        if (!isAvailable() || sessionObj == null) {
+        if (!isAvailable()) {
             return () -> {};
         }
         return Impl.pushSession(sessionObj);
@@ -137,6 +142,10 @@ public final class ControlifyBridge {
     }
 
     private static final class Impl {
+        static boolean isMultiplayerMode() {
+            return ControlifyMultiplayerApi.get().isMultiplayerMode();
+        }
+
         static void setMultiplayerMode(boolean enabled) {
             ControlifyMultiplayerApi.get().setMultiplayerMode(enabled);
         }
