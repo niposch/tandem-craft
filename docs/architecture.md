@@ -89,6 +89,9 @@ Designed around three clean extension points:
   - Ensures Slot 0's GLFW keyboard/mouse events only apply to the slot that owns `KeyboardMouseDevice`.
   - Prevents secondary controller-only players from receiving Slot 0's `KeyboardInput` WASD movement.
   - Polls unclaimed Controlify controllers each tick for the **Drop-In Quick Join** trigger (e.g., pressing `START` / `+` / `Options` while in-world).
+- **Mixed Steam + Xbox Controller Support (Controlify Fork)**:
+  - On Windows standalone launches, Controlify's `SteamHelper` initializes `SteamAPI_InitFlat` in an isolated `SteamKeeperMain` helper subprocess so Steam disables Desktop Mode on Steam Controllers without injecting `gameoverlayrenderer64.dll` into Minecraft's JVM (keeping native XInput/GameInput unhooked for Xbox/XInput controllers).
+  - When launched through Steam with Steam Input enabled, Controlify preserves `SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD` for Xbox/generic controllers while opening Steam Controllers natively via HIDAPI and deduplicating redundant Steam Virtual Gamepads in `SDLControllerManager`.
 
 ### 6. Split-Screen Audio (`dev.tandemcraft.audio`)
 - **`SplitAudioEngine`**:
@@ -112,7 +115,7 @@ Designed around three clean extension points:
 - **`IntegrationTestMode` & `IntegrationTestRunner`**:
   - Activated exclusively by `-Dtandemcraft.integrationTest=true` via the `:1.21.1-neoforge:runIntegrationTest` Gradle task in an isolated `run-test/` game directory.
   - Disables NeoForge's early splash window (`earlyWindowControl = false`), creates a hidden unfocused GLFW window (`GLFW_VISIBLE = GLFW_FALSE`, `GLFW_FOCUSED = GLFW_FALSE`, `GLFW_FOCUS_ON_SHOW = GLFW_FALSE`), mutes audio (`soundCategory_master:0.0`), and disables OS cursor grabbing so full OpenGL 4.6 + Sodium 0.8 + Controlify tests run in the background without disrupting the user's desktop.
-  - Drives virtual Controlify controllers (`ControlifyMultiplayerApi.registerVirtualController` / `pushVirtualControllerState`) through 14 end-to-end scenarios covering Sodium 0.8 dual renderers, hot-join/hot-leave, split viewport auto-resizing, Smart Pause, controller Pause/Inventory open/close + button clicking, mouse cursor & grab isolation, FOV/hand/key isolation, independent movement/look/jump/attack, 3-player layout cycling, and `SplitScreenHubScreen`.
+  - Drives virtual Controlify controllers (`ControlifyMultiplayerApi.registerVirtualController` / `pushVirtualControllerState`) through 16 end-to-end scenarios covering Sodium 0.8 dual renderers, hot-join/hot-leave, split viewport auto-resizing and PauseScreen blur FBO integrity, Smart Pause, controller Pause/Inventory open/close + button clicking, mouse cursor/toast/KB+M primary isolation, FOV/hand/key/F5/F1/smoothCamera isolation, independent movement/look/jump/attack, 3-player layout cycling, real mouse clicks on P1's Pause menu, and secondary Save & Quit removal.
 
 ---
 
