@@ -9,7 +9,8 @@
     "DistantHorizonsClientLevelMixin",
     "DistantHorizonsClientLevelModuleMixin",
     "DistantHorizonsClientServerLevelMixin",
-    "DistantHorizonsLodRenderSectionMixin"
+    "DistantHorizonsLodRenderSectionMixin",
+    "DistantHorizonsRenderUtilMixin"
   ],
   "injectors": {
     "defaultRequire": 0

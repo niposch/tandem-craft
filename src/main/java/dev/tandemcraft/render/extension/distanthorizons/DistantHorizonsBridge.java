@@ -11,8 +11,10 @@ import com.seibel.distanthorizons.core.level.IDhClientLevel;
 import com.seibel.distanthorizons.core.pos.blockPos.DhBlockPos2D;
 import com.seibel.distanthorizons.core.render.CameraZoom;
 import com.seibel.distanthorizons.core.render.RenderBufferHandler;
+import com.seibel.distanthorizons.core.util.RenderUtil;
 import com.seibel.distanthorizons.core.util.math.DhMat4f;
 import com.seibel.distanthorizons.core.util.math.DhVec3d;
+import com.seibel.distanthorizons.core.util.objects.RollingAverage;
 import com.seibel.distanthorizons.core.world.AbstractDhWorld;
 import com.seibel.distanthorizons.core.world.IDhClientWorld;
 import com.seibel.distanthorizons.core.wrapperInterfaces.minecraft.IMinecraftClientWrapper;
@@ -95,6 +97,8 @@ public final class DistantHorizonsBridge {
     private static final AtomicInteger ISOLATED_RENDER_PASSES = new AtomicInteger();
     private static final AtomicInteger CROSS_DIM_LEVELS_LOADED = new AtomicInteger();
     private static final AtomicInteger SECONDARY_QUADTREES_CREATED = new AtomicInteger();
+    private static volatile float lastPrimaryNearClipBlocks = -1.0f;
+    private static volatile float lastSecondaryNearClipBlocks = -1.0f;
 
     private DistantHorizonsBridge() {}
 
@@ -124,6 +128,12 @@ public final class DistantHorizonsBridge {
         try {
             // Refresh snapshot with the slot's freshly updated camera position before restoring Primary.
             publishSlotSnapshotFromCurrentContext(slot, true);
+            float nearClip = RenderUtil.getNearClipPlaneInBlocks();
+            if (slot.isPrimary()) {
+                lastPrimaryNearClipBlocks = nearClip;
+            } else {
+                lastSecondaryNearClipBlocks = nearClip;
+            }
             if (!slot.isPrimary() && activeSwappedSecondary != null) {
                 DhHandles h = handles;
                 if (h != null) {
@@ -517,6 +527,18 @@ public final class DistantHorizonsBridge {
         return null;
     }
 
+    public static float lastPrimaryNearClipBlocks() {
+        return lastPrimaryNearClipBlocks;
+    }
+
+    public static float lastSecondaryNearClipBlocks() {
+        return lastSecondaryNearClipBlocks;
+    }
+
+    public static double avgCameraSpeed() {
+        return ClientApi.INSTANCE.getAvgCameraSpeed();
+    }
+
     public static void resetDiagnostics() {
         ISOLATED_RENDER_PASSES.set(0);
         CROSS_DIM_LEVELS_LOADED.set(0);
@@ -618,7 +640,9 @@ public final class DistantHorizonsBridge {
             DhVec3d camPos = (DhVec3d) h.clientApiLastCameraPos.get(ClientApi.INSTANCE);
             if (camPos != null) dst.lastCameraPosForSpeedCheck.set(camPos);
             dst.msSinceLastSpeedCheck = h.clientApiMsSinceSpeedCheck.getLong(ClientApi.INSTANCE);
+            dst.cameraSpeedInitialized = true;
         }
+        captureRollingAverage(h, dst);
 
         CameraZoom zoom = CameraZoom.INSTANCE;
         if (zoom != null) {
@@ -668,9 +692,20 @@ public final class DistantHorizonsBridge {
         applyPostPass(h.vanillaFade, src.vanillaFade);
 
         if (h.clientApiLastCameraPos != null && h.clientApiMsSinceSpeedCheck != null) {
+            if (!src.cameraSpeedInitialized) {
+                // Seed newly created secondary slot with its live position & current timestamp so
+                // joining far from (0,0,0) never injects a bogus teleport speed spike into overdraw prevention.
+                Minecraft mc = Minecraft.getInstance();
+                if (mc != null && mc.player != null) {
+                    src.lastCameraPosForSpeedCheck.set(mc.player.getX(), mc.player.getY(), mc.player.getZ());
+                }
+                src.msSinceLastSpeedCheck = System.currentTimeMillis();
+                src.cameraSpeedInitialized = true;
+            }
             h.clientApiLastCameraPos.set(ClientApi.INSTANCE, src.lastCameraPosForSpeedCheck.copy());
             h.clientApiMsSinceSpeedCheck.setLong(ClientApi.INSTANCE, src.msSinceLastSpeedCheck);
         }
+        applyRollingAverage(h, src);
 
         CameraZoom zoom = CameraZoom.INSTANCE;
         if (zoom != null) {
@@ -679,6 +714,37 @@ public final class DistantHorizonsBridge {
             zoom.lookDirectionX = src.zoomLookDirectionX;
             zoom.lookDirectionZ = src.zoomLookDirectionZ;
         }
+    }
+
+    private static void captureRollingAverage(DhHandles h, SlotDhState dst) throws IllegalAccessException {
+        if (h.cameraSpeedRollingAvg == null || h.rollingAvgValues == null) return;
+        double[] live = (double[]) h.rollingAvgValues.get(h.cameraSpeedRollingAvg);
+        if (live != null) {
+            if (dst.speedValues == null || dst.speedValues.length != live.length) {
+                dst.speedValues = new double[live.length];
+            }
+            System.arraycopy(live, 0, dst.speedValues, 0, live.length);
+        }
+        dst.speedCurrentSize = h.rollingAvgCurrentSize.getInt(h.cameraSpeedRollingAvg);
+        dst.speedIndex = h.rollingAvgIndex.getInt(h.cameraSpeedRollingAvg);
+        dst.speedSum = h.rollingAvgSum.getDouble(h.cameraSpeedRollingAvg);
+        dst.speedLifetimeCount = h.rollingAvgLifetimeCount.getLong(h.cameraSpeedRollingAvg);
+    }
+
+    private static void applyRollingAverage(DhHandles h, SlotDhState src) throws IllegalAccessException {
+        if (h.cameraSpeedRollingAvg == null || h.rollingAvgValues == null) return;
+        double[] live = (double[]) h.rollingAvgValues.get(h.cameraSpeedRollingAvg);
+        if (live != null) {
+            if (src.speedValues != null && src.speedValues.length == live.length) {
+                System.arraycopy(src.speedValues, 0, live, 0, live.length);
+            } else {
+                java.util.Arrays.fill(live, 0.0);
+            }
+        }
+        h.rollingAvgCurrentSize.setInt(h.cameraSpeedRollingAvg, src.speedCurrentSize);
+        h.rollingAvgIndex.setInt(h.cameraSpeedRollingAvg, src.speedIndex);
+        h.rollingAvgSum.setDouble(h.cameraSpeedRollingAvg, src.speedSum);
+        h.rollingAvgLifetimeCount.setLong(h.cameraSpeedRollingAvg, src.speedLifetimeCount);
     }
 
     private static void capturePostPass(@Nullable PostPassHandle h, PostPassState dst) throws IllegalAccessException {
@@ -814,6 +880,12 @@ public final class DistantHorizonsBridge {
 
         final @Nullable Field clientApiLastCameraPos;
         final @Nullable Field clientApiMsSinceSpeedCheck;
+        final @Nullable RollingAverage cameraSpeedRollingAvg;
+        final @Nullable Field rollingAvgValues;
+        final @Nullable Field rollingAvgCurrentSize;
+        final @Nullable Field rollingAvgIndex;
+        final @Nullable Field rollingAvgSum;
+        final @Nullable Field rollingAvgLifetimeCount;
 
         DhHandles() {
             Object meta = SingletonInjector.INSTANCE.get(IDhMetaRenderer.class);
@@ -897,6 +969,31 @@ public final class DistantHorizonsBridge {
 
             this.clientApiLastCameraPos = findField(ClientApi.class, "lastCameraPosForSpeedCheck");
             this.clientApiMsSinceSpeedCheck = findField(ClientApi.class, "msSinceLastSpeedCheck");
+
+            RollingAverage avg = null;
+            Field avgVals = null;
+            Field avgSize = null;
+            Field avgIdx = null;
+            Field avgSum = null;
+            Field avgCount = null;
+            try {
+                Field avgField = findField(ClientApi.class, "cameraSpeedRollingAverage");
+                if (avgField != null && avgField.get(ClientApi.INSTANCE) instanceof RollingAverage ra) {
+                    avg = ra;
+                    avgVals = findField(RollingAverage.class, "values");
+                    avgSize = findField(RollingAverage.class, "currentSize");
+                    avgIdx = findField(RollingAverage.class, "index");
+                    avgSum = findField(RollingAverage.class, "sum");
+                    avgCount = findField(RollingAverage.class, "lifetimeCount");
+                }
+            } catch (Throwable ignored) {
+            }
+            this.cameraSpeedRollingAvg = avg;
+            this.rollingAvgValues = avgVals;
+            this.rollingAvgCurrentSize = avgSize;
+            this.rollingAvgIndex = avgIdx;
+            this.rollingAvgSum = avgSum;
+            this.rollingAvgLifetimeCount = avgCount;
         }
     }
 
@@ -932,8 +1029,14 @@ public final class DistantHorizonsBridge {
         final PostPassState vanillaFade = new PostPassState();
 
         // ClientApi camera speed tracking & CameraZoom isolation
+        boolean cameraSpeedInitialized = false;
         final DhVec3d lastCameraPosForSpeedCheck = new DhVec3d();
         long msSinceLastSpeedCheck = 0L;
+        double @Nullable [] speedValues = null;
+        int speedCurrentSize = 0;
+        int speedIndex = 0;
+        double speedSum = 0.0;
+        long speedLifetimeCount = 0L;
         double zoomMagnification = CameraZoom.NOT_ZOOMED_MAGNIFICATION;
         double zoomConeTanHalfAngle = 0.0;
         double zoomLookDirectionX = 0.0;

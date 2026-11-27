@@ -1466,9 +1466,21 @@ public final class IntegrationTestRunner {
                     int renderErrors = SplitRenderOrchestrator.get().renderErrorCount();
                     String visualSummary = verifySplitFramePixels(shot);
                     boolean pixelsOk = visualSummary.startsWith("OK:");
+                    // Verify DistantHorizonsRenderUtilMixin kept nearClip at the unsplit 16:9 value (~11.01 at rd=4)
+                    // instead of the distorted 8:9 split-pane value (~14.02), keeping uStartFadeBlockDistance inside vanilla RD.
+                    float p1NearClip = invokeDhFloat("lastPrimaryNearClipBlocks");
+                    float p2NearClip = invokeDhFloat("lastSecondaryNearClipBlocks");
+                    int rdBlocks = mc.options.getEffectiveRenderDistance() * 16;
+                    float p1StartFade = (p1NearClip + 16.0f) * 1.5f;
+                    float p2StartFade = (p2NearClip + 16.0f) * 1.5f;
+                    boolean fadeUnbroken = p1NearClip > 1.0f && p1NearClip < 12.2f
+                            && p2NearClip > 1.0f && p2NearClip < 12.2f
+                            && Math.abs(p1NearClip - p2NearClip) < 0.5f
+                            && p1StartFade < rdBlocks && p2StartFade < rdBlocks;
                     recordResult("13b_dh_normal_world_visual_and_pixel_regression",
-                            pixelsOk && renderErrors == 0,
-                            visualSummary + ", renderErrors=" + renderErrors);
+                            pixelsOk && fadeUnbroken && renderErrors == 0,
+                            String.format("%s, nearClip=(%.2f,%.2f), startFade=(%.1f,%.1f)<rd=%d, renderErrors=%d",
+                                    visualSummary, p1NearClip, p2NearClip, p1StartFade, p2StartFade, rdBlocks, renderErrors));
                     dhFarP1MaxDrift = 0;
                     dhFarP2MaxDrift = 0;
                     dhFarCenterSamples = 0;
@@ -1645,6 +1657,15 @@ public final class IntegrationTestRunner {
             Class<?> cls = Class.forName("dev.tandemcraft.render.extension.distanthorizons.DistantHorizonsBridge");
             cls.getMethod(methodName).invoke(null);
         } catch (Throwable ignored) {
+        }
+    }
+
+    private static float invokeDhFloat(String methodName) {
+        try {
+            Class<?> cls = Class.forName("dev.tandemcraft.render.extension.distanthorizons.DistantHorizonsBridge");
+            return (float) cls.getMethod(methodName).invoke(null);
+        } catch (Throwable t) {
+            return -1.0f;
         }
     }
 

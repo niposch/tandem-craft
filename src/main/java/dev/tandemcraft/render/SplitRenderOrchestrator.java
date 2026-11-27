@@ -49,6 +49,8 @@ public final class SplitRenderOrchestrator {
     private PlayerSlot activeRenderingSlot = null;
     private int lastPrimaryGameRendererWidth = -1;
     private int lastPrimaryGameRendererHeight = -1;
+    private int fullWindowWidth = -1;
+    private int fullWindowHeight = -1;
     private int lastPostRenderViewportWidth = -1;
     private int lastPostRenderViewportHeight = -1;
     private int renderErrorCount = 0;
@@ -75,6 +77,8 @@ public final class SplitRenderOrchestrator {
     public long splitFramesRendered() { return splitFramesRendered; }
     public int lastPostRenderViewportWidth() { return lastPostRenderViewportWidth; }
     public int lastPostRenderViewportHeight() { return lastPostRenderViewportHeight; }
+    public int fullWindowWidth() { return fullWindowWidth; }
+    public int fullWindowHeight() { return fullWindowHeight; }
 
     public void resetDiagnostics() {
         renderErrorCount = 0;
@@ -142,6 +146,8 @@ public final class SplitRenderOrchestrator {
         RenderTarget mainTarget = minecraft.getMainRenderTarget();
         int totalWidth = minecraft.getWindow().getWidth();
         int totalHeight = minecraft.getWindow().getHeight();
+        this.fullWindowWidth = totalWidth;
+        this.fullWindowHeight = totalHeight;
         sessionManager.recomputeLayout(totalWidth, totalHeight);
 
         List<PlayerSlot> slots = sessionManager.renderableSlots();
