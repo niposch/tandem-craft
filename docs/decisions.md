@@ -139,5 +139,15 @@ Every significant product, scope, and architectural decision in **Tandem Craft**
   4. **Split-Screen Sound Deduplication & Closest-Player Spatial Remapping (`SplitAudioEngine` + `SoundEngineMixin`):** Deduplicate identical positional world sounds by `(location, source, quantizedPos)` within a 75ms multi-client arrival window, deduplicate active/queued looping/ticking/ambient sounds, and remap positional sound coordinates relative to the closest local player anchored to the live OpenAL listener.
 - **Rationale:** Eliminates cross-controller and controller-to-KB+M leakage (including Title Screen pre-setup -> world join), synchronizes world day/night time accurately across all local players (exact tick parity), and prevents OpenAL's 247-voice pool from overflowing with N× duplicate sounds in 2–4 player worlds.
 
+## D-021 — In-Process `SteamAPI_InitFlat(480)` + Unhooked Windows XInput Bridge Helper
+- **Origin:** `[Agent Decision]` *(supersedes the `SteamKeeperMain` out-of-process Steam init part of D-019; preserves the Steam Virtual Gamepad deduplication in D-019)*
+- **Date:** 2026-11-27
+- **Decision:** In the sibling Controlify fork (`SteamHelper`, `XInputBridgeMain`, `XInputBridgeClient`, `XInputBridgeDriver`, `SDLControllerManager`):
+  1. Run `SteamAPI_InitFlat(480)` **in-process** inside Minecraft's JVM when launched standalone while Steam is running, and remove `SteamKeeperMain`.
+  2. Whenever Spacewar (`480`) initializes in-process on Windows, spawn a tiny headless unhooked helper process (`XInputBridgeMain`, with all `Steam*` / `EnableConfiguratorSupport` / `SDL_GAMECONTROLLER_*` env vars stripped) that polls native `xinput1_4.dll` (`XInputGetState` + `XInputSetState` rumble) for slots `0..3`.
+  3. Expose a bridged slot `i` in `SDLControllerManager` via `XInputBridgeDriver` **if and only if** the unhooked bridge reports slot `i` connected AND Minecraft's own in-process `XInputGetState(i)` returns disconnected (`ERROR_DEVICE_NOT_CONNECTED`), guaranteeing zero duplicates when Steam Input is disabled for Xbox controllers and full hot-plug + rumble support when `gameoverlayrenderer64.dll` hides Xbox controllers.
+- **Rationale:** Steam Client decides whether to activate a game layout vs. Desktop Layout (`App ID 413080 / desktop_neptune.vdf`) by matching the foreground window's PID against running Steam apps. Running `SteamAPI_InitFlat(480)` in a headless child process caused Steam to keep the Steam Controller in Desktop Mode while Minecraft was focused—emitting Windows `SendInput` mouse events that moved Player 1's view. Inverting the helper architecture (Steam API in-process so Minecraft's window PID suppresses Desktop Mode; XInput reader out-of-process so `gameoverlayrenderer64.dll` never hooks it) achieves 100% Desktop Mode suppression for Steam Controllers AND full Xbox/XInput controller discovery, hot-plugging, and rumble in standalone launches.
+
+
 
 
