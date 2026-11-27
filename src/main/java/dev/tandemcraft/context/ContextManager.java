@@ -1,0 +1,218 @@
+package dev.tandemcraft.context;
+
+import dev.tandemcraft.input.ControlifyBridge;
+import dev.tandemcraft.mixin.accessor.MinecraftAccessor;
+import dev.tandemcraft.session.PlayerContext;
+import dev.tandemcraft.session.PlayerSlot;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Gui;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.MultiPlayerGameMode;
+import net.minecraft.client.particle.ParticleEngine;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.network.Connection;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.phys.HitResult;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.ArrayDeque;
+import java.util.Deque;
+
+/**
+ * Stack-safe scoped context switcher for Minecraft's {@link Minecraft} singleton.
+ * Entering a {@link PlayerSlot} swaps per-player client references, {@link net.minecraft.client.KeyMapping}
+ * states, {@link ViewportOverride} dimensions, and Controlify's active player session.
+ */
+public final class ContextManager {
+    private static final Deque<ActiveFrame> STACK = new ArrayDeque<>();
+
+    private ContextManager() {}
+
+    public static @Nullable PlayerSlot currentSlot() {
+        ActiveFrame top = STACK.peek();
+        return top != null ? top.slot() : null;
+    }
+
+    public static boolean isInSecondaryContext() {
+        ActiveFrame top = STACK.peek();
+        return top != null && !top.slot().isPrimary();
+    }
+
+    public static int depth() {
+        return STACK.size();
+    }
+
+    /**
+     * Pushes a player's context onto Minecraft's singleton fields, optionally applying
+     * that player's split-screen viewport dimensions to {@link com.mojang.blaze3d.platform.Window}.
+     */
+    public static Scope push(PlayerSlot slot, boolean applyViewportOverride) {
+        Minecraft minecraft = Minecraft.getInstance();
+        MinecraftAccessor accessor = (MinecraftAccessor) minecraft;
+
+        // If already inside another slot on the stack, sync its live mutations back first.
+        ActiveFrame parent = STACK.peek();
+        if (parent != null) {
+            saveMinecraftIntoContext(minecraft, accessor, parent.slot().context());
+        }
+
+        MinecraftSnapshot previousSnapshot = captureSnapshot(minecraft, accessor);
+        PlayerKeyState previousKeys = new PlayerKeyState();
+        previousKeys.captureFromGlobal();
+
+        ViewportOverride.Scope viewportScope = () -> {};
+        if (applyViewportOverride && slot.viewportRect() != null) {
+            double baseScale = minecraft.getWindow() != null ? minecraft.getWindow().getGuiScale() : 2.0;
+            viewportScope = ViewportOverride.push(new ViewportOverride(slot.viewportRect(), baseScale, slot.guiScaleOverride()));
+        }
+
+        AutoCloseable controlifyScope = ControlifyBridge.pushSession(slot.context().controlifySession());
+
+        if (!slot.isPrimary()) {
+            applyContextToMinecraft(minecraft, accessor, slot.context());
+            slot.context().keyState().applyToGlobal();
+        }
+
+        ActiveFrame frame = new ActiveFrame(slot, previousSnapshot, previousKeys, viewportScope, controlifyScope);
+        STACK.push(frame);
+
+        return () -> pop(frame);
+    }
+
+    public static Scope push(PlayerSlot slot) {
+        return push(slot, true);
+    }
+
+    private static void pop(ActiveFrame expected) {
+        if (STACK.isEmpty()) return;
+        ActiveFrame frame = STACK.pop();
+
+        Minecraft minecraft = Minecraft.getInstance();
+        MinecraftAccessor accessor = (MinecraftAccessor) minecraft;
+
+        // Persist any mutations made during this slot's tick/render/packet handling back into its PlayerContext.
+        if (!frame.slot().isPrimary()) {
+            saveMinecraftIntoContext(minecraft, accessor, frame.slot().context());
+            frame.slot().context().keyState().captureFromGlobal();
+        }
+
+        // Restore previous Minecraft singleton state.
+        restoreSnapshot(minecraft, accessor, frame.previousSnapshot());
+        frame.previousKeys().applyToGlobal();
+
+        try {
+            frame.controlifyScope().close();
+        } catch (Exception ignored) {}
+        frame.viewportScope().close();
+    }
+
+    private static MinecraftSnapshot captureSnapshot(Minecraft mc, MinecraftAccessor acc) {
+        return new MinecraftSnapshot(
+                mc.player,
+                mc.level,
+                mc.gameMode,
+                mc.cameraEntity,
+                mc.hitResult,
+                mc.crosshairPickEntity,
+                mc.levelRenderer,
+                mc.particleEngine,
+                mc.gui,
+                mc.screen,
+                acc.tandem$getPendingConnection(),
+                acc.tandem$getMissTime(),
+                acc.tandem$getRightClickDelay()
+        );
+    }
+
+    private static void restoreSnapshot(Minecraft mc, MinecraftAccessor acc, MinecraftSnapshot snap) {
+        mc.player = snap.player();
+        mc.level = snap.level();
+        mc.gameMode = snap.gameMode();
+        mc.cameraEntity = snap.cameraEntity();
+        mc.hitResult = snap.hitResult();
+        mc.crosshairPickEntity = snap.crosshairPickEntity();
+        acc.tandem$setLevelRenderer(snap.levelRenderer());
+        acc.tandem$setParticleEngine(snap.particleEngine());
+        acc.tandem$setGui(snap.gui());
+        mc.screen = snap.screen();
+        acc.tandem$setPendingConnection(snap.pendingConnection());
+        acc.tandem$setMissTime(snap.missTime());
+        acc.tandem$setRightClickDelay(snap.rightClickDelay());
+    }
+
+    private static void applyContextToMinecraft(Minecraft mc, MinecraftAccessor acc, PlayerContext ctx) {
+        mc.player = ctx.player();
+        mc.level = ctx.level();
+        mc.gameMode = ctx.gameMode();
+        mc.cameraEntity = ctx.cameraEntity() != null ? ctx.cameraEntity() : ctx.player();
+        mc.hitResult = ctx.hitResult();
+        mc.crosshairPickEntity = ctx.crosshairPickEntity();
+        if (ctx.levelRenderer() != null) {
+            acc.tandem$setLevelRenderer(ctx.levelRenderer());
+        }
+        if (ctx.particleEngine() != null) {
+            acc.tandem$setParticleEngine(ctx.particleEngine());
+        }
+        if (ctx.gui() != null) {
+            acc.tandem$setGui(ctx.gui());
+        }
+        mc.screen = ctx.screen();
+        acc.tandem$setPendingConnection(ctx.pendingConnection());
+        acc.tandem$setMissTime(ctx.missTime());
+        acc.tandem$setRightClickDelay(ctx.rightClickDelay());
+    }
+
+    private static void saveMinecraftIntoContext(Minecraft mc, MinecraftAccessor acc, PlayerContext ctx) {
+        ctx.setPlayer(mc.player);
+        ctx.setLevel(mc.level);
+        ctx.setGameMode(mc.gameMode);
+        ctx.setCameraEntity(mc.cameraEntity);
+        ctx.setHitResult(mc.hitResult);
+        ctx.setCrosshairPickEntity(mc.crosshairPickEntity);
+        if (mc.levelRenderer != null) {
+            ctx.setLevelRenderer(mc.levelRenderer);
+        }
+        if (mc.particleEngine != null) {
+            ctx.setParticleEngine(mc.particleEngine);
+        }
+        if (mc.gui != null) {
+            ctx.setGui(mc.gui);
+        }
+        ctx.setScreen(mc.screen);
+        ctx.setPendingConnection(acc.tandem$getPendingConnection());
+        ctx.setMissTime(acc.tandem$getMissTime());
+        ctx.setRightClickDelay(acc.tandem$getRightClickDelay());
+    }
+
+    @FunctionalInterface
+    public interface Scope extends AutoCloseable {
+        @Override
+        void close();
+    }
+
+    private record ActiveFrame(
+            PlayerSlot slot,
+            MinecraftSnapshot previousSnapshot,
+            PlayerKeyState previousKeys,
+            ViewportOverride.Scope viewportScope,
+            AutoCloseable controlifyScope
+    ) {}
+
+    private record MinecraftSnapshot(
+            @Nullable LocalPlayer player,
+            @Nullable ClientLevel level,
+            @Nullable MultiPlayerGameMode gameMode,
+            @Nullable Entity cameraEntity,
+            @Nullable HitResult hitResult,
+            @Nullable Entity crosshairPickEntity,
+            @Nullable LevelRenderer levelRenderer,
+            @Nullable ParticleEngine particleEngine,
+            @Nullable Gui gui,
+            @Nullable Screen screen,
+            @Nullable Connection pendingConnection,
+            int missTime,
+            int rightClickDelay
+    ) {}
+}
