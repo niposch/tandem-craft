@@ -111,10 +111,9 @@ dependencies {
     }
 
     // Sodium (primary Milestone 1 renderer target)
-    // Sodium 0.8 NeoForge wraps its actual mod jar and Forgified Fabric API modules inside
-    // META-INF/jarjar/*.jar behind a service locator. In ModDevGradle dev runs, passing the outer
-    // jar causes NeoForge's JarSelector to skip the inner mod jar, so we extract all inner jarjar
-    // jars for runtime and expose the inner *-mod.jar for compilation.
+    // Sodium 0.8 NeoForge is a two-layer mod (outer service/workarounds jar + inner *-mod.jar).
+    // We extract the inner *-mod.jar for compileOnly, and copy the unmodified outer jar into
+    // run/mods/ before runClient so NeoForge's service locator loads both layers identically to production.
     prop("deps.sodium")?.let { sodiumVer ->
         val sodiumOuter = configurations.create("sodiumOuter") {
             isTransitive = false
@@ -125,22 +124,25 @@ dependencies {
             from(provider {
                 sodiumOuter.files.map { zipTree(it) }
             }) {
-                include("META-INF/jarjar/*.jar")
+                include("META-INF/jarjar/*sodium*-mod.jar")
                 eachFile { path = name }
                 includeEmptyDirs = false
             }
-            into(layout.buildDirectory.dir("tmp/sodium-jars"))
+            into(layout.buildDirectory.dir("tmp/sodium-compile"))
         }
 
-        val sodiumModJarFiles = files(extractSodiumInnerJar.map { task ->
-            fileTree(task.destinationDir) { include("*sodium*-mod.jar") }
-        })
-        val sodiumAllRuntimeJars = files(extractSodiumInnerJar.map { task ->
-            fileTree(task.destinationDir) { include("*.jar") }
-        })
+        val syncDevRuntimeMods = tasks.register<Sync>("syncDevRuntimeMods") {
+            from(sodiumOuter)
+            into(layout.projectDirectory.dir("run/mods"))
+        }
 
-        compileOnly(sodiumModJarFiles)
-        modstitchModLocalRuntime(sodiumAllRuntimeJars)
+        compileOnly(files(extractSodiumInnerJar.map { task ->
+            fileTree(task.destinationDir) { include("*.jar") }
+        }))
+
+        tasks.matching { it.name == "runClient" || it.name == "prepareClientRun" }.configureEach {
+            dependsOn(syncDevRuntimeMods)
+        }
     }
 
     // Unit testing (pure-Java core subsystems: layout math, context stack, state isolation)

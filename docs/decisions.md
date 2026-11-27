@@ -90,9 +90,9 @@ Every significant product, scope, and architectural decision in **Tandem Craft**
 - **Decision:** Render each active player's world + HUD + Screen into a dedicated offscreen `TextureTarget` (sized to that player's viewport in physical pixels), while spoofing `Window` width/height/guiScaledWidth/guiScaledHeight during that player's render & input pass, then composite all player FBOs through a `RenderOutput` implementation (`SingleWindowSplitOutput` in M1).
 - **Rationale:** Cleanly isolates scissor/viewport state, post-processing, HUD scaling, and inventories per player, and makes future multi-monitor support (`MultiMonitorBlitOutput` via shared-context GLFW windows) a pure `RenderOutput` addition.
 
-## D-014 — Extract Sodium 0.8 NeoForge Inner Jar-in-Jar Modules for Compile & Dev Runtime
+## D-014 — Load Sodium 0.8 NeoForge via Inner Jar for Compile & `run/mods/` for Dev Runtime
 - **Origin:** `[Agent Decision]`
 - **Date:** 2026-11-27
-- **Decision:** Extract `META-INF/jarjar/*.jar` (`*sodium*-mod.jar` + bundled Forgified Fabric API modules) from the resolved `maven.modrinth:sodium` artifact via a Gradle `extractSodiumInnerJar` `Sync` task, placing `*sodium*-mod.jar` on `compileOnly` and all extracted inner jars on `modstitchModLocalRuntime`.
-- **Rationale:** Sodium 0.8 NeoForge wraps its actual mod jar behind `SodiumServiceModLocator`; in ModDevGradle dev runs, passing the outer jar triggers NeoForge's `JarSelector` to skip the inner mod jar (leaving `SodiumWorldRenderer` unloaded at runtime). Extracting the inner jars gives both type-safe compilation and genuine Sodium 0.8 runtime loading during `runClient`.
+- **Decision:** Extract `META-INF/jarjar/*sodium*-mod.jar` from `maven.modrinth:sodium` onto `compileOnly`, and sync the unmodified outer Sodium jar into `run/mods/` via `syncDevRuntimeMods` before `runClient`.
+- **Rationale:** Sodium 0.8 NeoForge is a two-layer mod whose outer jar provides early-loading `SodiumServiceModLocator` and `Workarounds` while its inner jar provides `SodiumWorldRenderer` and mixins. Placing the outer jar in `run/mods/` lets NeoForge load both layers identically to production/PrismLauncher, verified live with `Active Tandem Craft renderer backend: Sodium 0.8 (sodium)`.
 

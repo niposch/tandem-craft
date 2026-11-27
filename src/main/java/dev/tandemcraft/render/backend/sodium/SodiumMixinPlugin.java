@@ -9,18 +9,16 @@ import java.util.Set;
 
 /**
  * Only applies Sodium compatibility mixins when Sodium is present on the classpath.
+ * Uses resource lookup (never {@link Class#forName}) so the target class is not loaded before Mixin transforms it.
  */
 public final class SodiumMixinPlugin implements IMixinConfigPlugin {
     private boolean sodiumPresent;
 
     @Override
     public void onLoad(String mixinPackage) {
-        try {
-            Class.forName("net.caffeinemc.mods.sodium.client.render.SodiumWorldRenderer", false, getClass().getClassLoader());
-            sodiumPresent = true;
-        } catch (ClassNotFoundException ignored) {
-            sodiumPresent = false;
-        }
+        ClassLoader loader = getClass().getClassLoader();
+        sodiumPresent = loader != null
+                && loader.getResource("net/caffeinemc/mods/sodium/client/render/SodiumWorldRenderer.class") != null;
     }
 
     @Override

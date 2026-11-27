@@ -43,12 +43,9 @@ public final class SodiumRendererBackend implements RendererBackend {
 
     @Override
     public boolean isAvailable() {
-        try {
-            Class.forName("net.caffeinemc.mods.sodium.client.render.SodiumWorldRenderer", false, getClass().getClassLoader());
-            return true;
-        } catch (ClassNotFoundException ignored) {
-            return false;
-        }
+        ClassLoader loader = getClass().getClassLoader();
+        return loader != null
+                && loader.getResource("net/caffeinemc/mods/sodium/client/render/SodiumWorldRenderer.class") != null;
     }
 
     @Override
