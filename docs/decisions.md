@@ -1,0 +1,91 @@
+# Decision Log
+
+Every significant product, scope, and architectural decision in **Tandem Craft** is recorded here with clear attribution:
+
+- **`[User Decision]`** — Decided by the human project owner. Agents must honor these and never silently override them.
+- **`[Agent Decision]`** — Decided autonomously by an agent within user constraints. Agents may revise or supersede these as the codebase evolves, recording the update here.
+
+---
+
+## D-001 — Greenfield Single-JVM Mod (Do Not Fork Couchcraft)
+- **Origin:** `[User Decision]`
+- **Date:** 2026-11-27
+- **Decision:** Build Tandem Craft as a greenfield codebase rather than forking `zortos293/Couchcraft`.
+- **Rationale:** Couchcraft targets Fabric on MC 26.3 with native SDL3 and is early-stage; starting clean allows purposeful NeoForge-first architecture, pluggable renderers, and long-term ownership.
+
+## D-002 — NeoForge 1.21.1 First, Fabric & Cross-Version Later
+- **Origin:** `[User Decision]`
+- **Date:** 2026-11-27
+- **Decision:** Target **NeoForge 1.21.1** first (matching the user's active modpacks), while setting up multi-loader/multi-version tooling (**Stonecutter + Modstitch**) from Day 1 so Fabric and future/past MC versions can be added cleanly later.
+
+## D-003 — Sodium 0.8 as Primary M1 Renderer (Pluggable Architecture)
+- **Origin:** `[User Decision]`
+- **Date:** 2026-11-27
+- **Decision:** Focus Milestone 1 rendering support on **Sodium** (specifically `0.8.13+mc1.21.1` on NeoForge) rather than spending M1 effort polishing vanilla rendering, while architecting a pluggable renderer abstraction (`RendererBackend` + `RenderExtension`) so Vanilla, Distant Horizons, and eventually Iris can be added cleanly.
+
+## D-004 — Per-Player `ClientLevel` for Milestone 1
+- **Origin:** `[User Decision]`
+- **Date:** 2026-11-27
+- **Decision:** Each `PlayerContext` owns its own `ClientLevel` (and paired `LevelRenderer`) in Milestone 1 rather than sharing a single merged `ClientLevel` per dimension.
+- **Rationale:** Simplifies chunk loading/unloading lifecycle, naturally supports players being in different dimensions (e.g., Overworld + Nether), and aligns cleanly with Sodium 0.8's per-`LevelRenderer` `SodiumWorldRenderer` and per-`ClientLevel` `ChunkTracker`.
+
+## D-005 — Singleplayer + Offline Multiplayer Servers in Milestone 1
+- **Origin:** `[User Decision]`
+- **Date:** 2026-11-27
+- **Decision:** Support both singleplayer (`IntegratedServer` in-memory connections) and external offline-mode multiplayer servers in Milestone 1. Multi-account Microsoft OAuth2 authentication is deferred to a later milestone behind an `AccountProvider` interface.
+
+## D-006 — First-Class Multiplayer API in User's Controlify Fork
+- **Origin:** `[User Decision]`
+- **Date:** 2026-11-27
+- **Decision:** Add a dedicated multiplayer integration API directly to the user's Controlify fork (`../Controlify`) rather than hacking into Controlify internals via mixins from Tandem Craft.
+
+## D-007 — Drop-In / Drop-Out UX Priority
+- **Origin:** `[User Decision]`
+- **Date:** 2026-11-27
+- **Decision:** Prioritize polished split-screen UX from Milestone 1, including easy drop-in/drop-out joining mid-world (e.g., pressing Start on an unassigned controller or using a Split-Screen Hub screen) and smart pause behavior.
+
+## D-008 — Documentation Governance & Attribution (`AGENTS.md`)
+- **Origin:** `[User Decision]`
+- **Date:** 2026-11-27
+- **Decision:** Maintain living markdown documentation (`docs/` + `AGENTS.md`) instructing all future agents to keep docs current and clearly separate `[User Decision]` from `[Agent Decision]`.
+
+---
+
+## D-009 — Stonecutter 0.8.2 + Modstitch 0.8.4 + Gradle 9.2.1 Build Stack
+- **Origin:** `[Agent Decision]`
+- **Date:** 2026-11-27
+- **Decision:** Mirror the sibling Controlify fork's exact Gradle/Stonecutter/Modstitch plugin versions (`Gradle 9.2.1`, `Stonecutter 0.8.2`, `Modstitch 0.8.4`, `NeoForge ModDev 2.0.137`) with `1.21.1-neoforge` as the initial Stonecutter target.
+- **Rationale:** Reuses already-cached Gradle plugins and JDK 21 toolchains on the machine, and ensures consistent multi-version conventions between Tandem Craft and Controlify.
+
+## D-010 — Consume Controlify Fork via `mavenLocal()` Instead of Composite Build
+- **Origin:** `[Agent Decision]`
+- **Date:** 2026-11-27
+- **Decision:** Publish Controlify's `:1.21.1-neoforge:publishToMavenLocal` artifact and depend on it in Tandem Craft via `mavenLocal()` (rather than Gradle `includeBuild("../Controlify")`).
+- **Rationale:** Controlify's root Gradle build manages 14 Stonecutter targets; `includeBuild` would configure all 14 targets on every Tandem Craft sync and risk Stonecutter plugin classpath collisions.
+
+## D-011 — Per-Player `LevelRenderer` Leverages Sodium 0.8's Instance-Scoped `SodiumWorldRenderer`
+- **Origin:** `[Agent Decision]`
+- **Date:** 2026-11-27
+- **Decision:** Pair each secondary `PlayerContext`'s `ClientLevel` with its own `LevelRenderer` instance, and swap `Minecraft.levelRenderer` inside `ContextScope`.
+- **Rationale:** Bytecode inspection of `sodium-neoforge-0.8.13+mc1.21.1` confirmed that:
+  1. `SodiumWorldRenderer.instanceNullable()` resolves dynamically via `((LevelRendererExtension) Minecraft.getInstance().levelRenderer).sodium$getWorldRenderer()` (no static singleton!).
+  2. `ChunkTrackerHolder.get(ClientLevel)` is attached per `ClientLevel`.
+  3. Sodium's `MinecraftMixin` GPU fences run once per outer frame, not per `LevelRenderer`.
+  Consequently, swapping `level` + `levelRenderer` gives every player an isolated `SodiumWorldRenderer`, `RenderSectionManager`, occlusion culler, and smooth `lastCameraPos/Yaw/Pitch` continuity without fighting Sodium's internals.
+
+## D-012 — Controlify Session-Swap Architecture (`ControlifyMultiplayerApi`)
+- **Origin:** `[Agent Decision]`
+- **Date:** 2026-11-27
+- **Decision:** Add a `ControlifyMultiplayerApi` package (`dev.isxander.controlify.api.multiplayer`) to the Controlify fork providing:
+  1. `ControlifyPlayerSession` — holds per-player `ControllerEntity`, `InputMode`, `InGameInputHandler`, `InGameButtonGuide`, `VirtualMouseHandler`, and `KeyboardOverlayManager`.
+  2. Controller claiming (`claimController` / `releaseController` / `isControllerClaimed`) so unclaimed controllers do not steal Player 1's active controller when split-screen or drop-in listening is enabled.
+  3. `withSession(session, Runnable)` / `pushSession` / `popSession` so Tandem Craft swaps Controlify's active session alongside `Minecraft` context swaps.
+  4. `tickSession(session, outOfFocus)` and `getUnclaimedControllers()` for drop-in detection (e.g., pressing `START` on an unassigned gamepad).
+  5. Optional controller-only movement mode (`ControllerPlayerMovement` without `DualInput`'s `KeyboardInput`) so Player 1's WASD does not move controller-only secondary players.
+- **Rationale:** Minimal, non-breaking extension to Controlify that preserves 100% of Controlify's single-player behavior when unused while enabling full stick, look, gyro, rumble, virtual mouse, screen processor, and button guide support per player slot.
+
+## D-013 — Per-Player Offscreen FBOs (`TextureTarget`) + Pluggable `RenderOutput`
+- **Origin:** `[Agent Decision]`
+- **Date:** 2026-11-27
+- **Decision:** Render each active player's world + HUD + Screen into a dedicated offscreen `TextureTarget` (sized to that player's viewport in physical pixels), while spoofing `Window` width/height/guiScaledWidth/guiScaledHeight during that player's render & input pass, then composite all player FBOs through a `RenderOutput` implementation (`SingleWindowSplitOutput` in M1).
+- **Rationale:** Cleanly isolates scissor/viewport state, post-processing, HUD scaling, and inventories per player, and makes future multi-monitor support (`MultiMonitorBlitOutput` via shared-context GLFW windows) a pure `RenderOutput` addition.
