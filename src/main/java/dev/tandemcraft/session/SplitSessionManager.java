@@ -120,10 +120,13 @@ public final class SplitSessionManager {
             return Optional.empty();
         }
 
-        int newIndex = slots.size();
+        int newIndex = allocateUnusedSlotIndex();
+        if (newIndex < 0) {
+            return Optional.empty();
+        }
         String name = (preferredName != null && !preferredName.isBlank())
                 ? preferredName
-                : "Player" + (newIndex + 1);
+                : allocateDefaultPlayerName(newIndex);
         AccountSession account = OfflineAccountProvider.INSTANCE.createSession(name);
 
         InputDevice device = preferredDevice;
@@ -147,6 +150,46 @@ public final class SplitSessionManager {
         SplitScreenToast.showPlayerJoined(slot);
         LOGGER.info("Added split-screen player slot {} ({}) with input {}", slot.playerNumber(), slot.displayName(), device.displayName());
         return Optional.of(slot);
+    }
+
+    private int allocateUnusedSlotIndex() {
+        int max = TandemConfig.get().maxPlayers();
+        for (int candidate = 1; candidate < max; candidate++) {
+            boolean used = false;
+            for (PlayerSlot existing : slots) {
+                if (existing.slotIndex() == candidate) {
+                    used = true;
+                    break;
+                }
+            }
+            if (!used) {
+                return candidate;
+            }
+        }
+        return -1;
+    }
+
+    private String allocateDefaultPlayerName(int slotIndex) {
+        String base = "Player" + (slotIndex + 1);
+        if (!isNameInUse(base)) {
+            return base;
+        }
+        for (int n = 2; n <= 16; n++) {
+            String candidate = "Player" + n;
+            if (!isNameInUse(candidate)) {
+                return candidate;
+            }
+        }
+        return base + "_" + System.nanoTime() % 1000;
+    }
+
+    private boolean isNameInUse(String name) {
+        for (PlayerSlot existing : slots) {
+            if (existing.displayName().equalsIgnoreCase(name)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public boolean removeSecondaryPlayer(int slotIndex) {

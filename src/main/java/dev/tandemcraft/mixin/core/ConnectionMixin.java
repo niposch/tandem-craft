@@ -1,13 +1,18 @@
 package dev.tandemcraft.mixin.core;
 
 import dev.tandemcraft.context.ContextManager;
+import dev.tandemcraft.mixin.accessor.ClientHandshakePacketListenerAccessor;
 import dev.tandemcraft.network.SessionConnector;
 import dev.tandemcraft.session.PlayerSlot;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientCommonPacketListenerImpl;
+import net.minecraft.client.multiplayer.ClientHandshakePacketListenerImpl;
 import net.minecraft.network.Connection;
 import net.minecraft.network.PacketListener;
 import net.minecraft.network.protocol.Packet;
+import org.jetbrains.annotations.Nullable;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -30,21 +35,34 @@ public abstract class ConnectionMixin {
         if (mc == null || !mc.isSameThread()) {
             return;
         }
-        // Check if listener belongs to a registered secondary slot and we are not already inside its scope
-        PlayerSlot current = ContextManager.currentSlot();
-        if (current != null && !current.isPrimary()) {
+        Connection conn = tandem$extractConnection(listener);
+        if (conn == null) {
             return;
         }
-        if (listener instanceof net.minecraft.client.multiplayer.ClientCommonPacketListenerImpl commonListener) {
-            Optional<PlayerSlot> slotOpt = SessionConnector.get().findSlotForConnection(commonListener.getConnection());
-            if (slotOpt.isPresent() && !slotOpt.get().isPrimary()) {
-                try (ContextManager.Scope ignored = ContextManager.push(slotOpt.get(), false)) {
-                    @SuppressWarnings("unchecked")
-                    T typed = (T) listener;
-                    packet.handle(typed);
-                }
-                ci.cancel();
-            }
+        Optional<PlayerSlot> slotOpt = SessionConnector.get().findSlotForConnection(conn);
+        if (slotOpt.isEmpty() || slotOpt.get().isPrimary()) {
+            return;
         }
+        PlayerSlot targetSlot = slotOpt.get();
+        if (ContextManager.currentSlot() == targetSlot) {
+            return;
+        }
+        try (ContextManager.Scope ignored = ContextManager.push(targetSlot, false)) {
+            @SuppressWarnings("unchecked")
+            T typed = (T) listener;
+            packet.handle(typed);
+        }
+        ci.cancel();
+    }
+
+    @Unique
+    private static @Nullable Connection tandem$extractConnection(PacketListener listener) {
+        if (listener instanceof ClientCommonPacketListenerImpl commonListener) {
+            return commonListener.getConnection();
+        }
+        if (listener instanceof ClientHandshakePacketListenerImpl handshake) {
+            return ((ClientHandshakePacketListenerAccessor) handshake).tandem$getConnection();
+        }
+        return null;
     }
 }

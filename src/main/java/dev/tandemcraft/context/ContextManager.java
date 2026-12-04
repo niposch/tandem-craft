@@ -53,6 +53,19 @@ public final class ContextManager {
     }
 
     /**
+     * Returns Primary's live {@link LocalPlayer} even when called while inside a secondary
+     * player's context scope (reading the root snapshot captured before the first context swap).
+     */
+    public static @Nullable LocalPlayer primaryPlayer() {
+        ActiveFrame root = STACK.peekLast();
+        if (root != null) {
+            return root.previousSnapshot().player();
+        }
+        Minecraft mc = Minecraft.getInstance();
+        return mc != null ? mc.player : null;
+    }
+
+    /**
      * Pushes a player's context onto Minecraft's singleton fields, optionally applying
      * that player's split-screen viewport dimensions to {@link com.mojang.blaze3d.platform.Window}.
      */

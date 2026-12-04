@@ -58,7 +58,8 @@ public abstract class PacketUtilsMixin {
         PlayerSlot slot = slotOpt.get();
         if (!engine.isSameThread()) {
             engine.executeIfPossible(() -> {
-                if (listener.shouldHandleMessage(packet)) {
+                if (listener.shouldHandleMessage(packet)
+                        && SessionConnector.get().findSlotForConnection(connection).filter(s -> s == slot).isPresent()) {
                     try (ContextManager.Scope ignored = ContextManager.push(slot, false)) {
                         packet.handle(listener);
                     } catch (Throwable t) {

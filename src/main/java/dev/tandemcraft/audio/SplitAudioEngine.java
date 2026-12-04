@@ -196,11 +196,7 @@ public final class SplitAudioEngine {
             return originalPos;
         }
 
-        Minecraft minecraft = Minecraft.getInstance();
-        PlayerSlot primarySlot = manager.primarySlot();
-        LocalPlayer primaryPlayer = primarySlot.context().player() != null
-                ? primarySlot.context().player()
-                : minecraft.player;
+        LocalPlayer primaryPlayer = dev.tandemcraft.context.ContextManager.primaryPlayer();
         if (primaryPlayer == null || primaryPlayer.level() == null) {
             return originalPos;
         }

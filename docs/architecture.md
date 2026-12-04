@@ -14,7 +14,7 @@ flowchart TD
 
     Context --> RenderOrch["SplitRenderOrchestrator"]
     RenderOrch --> Backend["RendererBackend (Sodium 0.8 Primary / Vanilla Fallback)"]
-    RenderOrch --> Ext["RenderExtension[] (Future: Distant Horizons, Iris)"]
+    RenderOrch --> Ext["RenderExtension[] (Optional: Distant Horizons, Iris Shaders)"]
     RenderOrch --> FBO["Per-Player TextureTarget (Offscreen FBO)"]
     FBO --> Output["RenderOutput (SingleWindowSplitOutput / Future: MultiMonitor)"]
 ```

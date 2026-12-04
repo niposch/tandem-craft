@@ -72,8 +72,12 @@ public abstract class MouseHandlerMixin {
         tandem$popPrimaryGuiViewport();
     }
 
-    @Inject(method = "onScroll", at = @At("HEAD"))
+    @Inject(method = "onScroll", at = @At("HEAD"), cancellable = true)
     private void tandem$beforeMouseScroll(long windowPointer, double xOffset, double yOffset, CallbackInfo ci) {
+        if (!ContextManager.isInSecondaryContext() && !InputRouter.get().shouldAcceptPrimaryGlfwInput()) {
+            ci.cancel();
+            return;
+        }
         tandem$pushPrimaryGuiViewportIfNeeded();
     }
 

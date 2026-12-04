@@ -1,5 +1,6 @@
 package dev.tandemcraft.mixin.core;
 
+import dev.tandemcraft.context.ContextManager;
 import dev.tandemcraft.input.InputRouter;
 import net.minecraft.client.KeyboardHandler;
 import org.lwjgl.glfw.GLFW;
@@ -15,7 +16,14 @@ public abstract class KeyboardHandlerMixin {
         if (key == GLFW.GLFW_KEY_F8 || key == GLFW.GLFW_KEY_F9) {
             return;
         }
-        if (!InputRouter.get().shouldAcceptPrimaryGlfwInput()) {
+        if (!ContextManager.isInSecondaryContext() && !InputRouter.get().shouldAcceptPrimaryGlfwInput()) {
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = "charTyped", at = @At("HEAD"), cancellable = true)
+    private void tandem$routeCharTyped(long windowPointer, int codePoint, int modifiers, CallbackInfo ci) {
+        if (!ContextManager.isInSecondaryContext() && !InputRouter.get().shouldAcceptPrimaryGlfwInput()) {
             ci.cancel();
         }
     }

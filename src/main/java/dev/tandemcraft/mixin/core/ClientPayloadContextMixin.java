@@ -36,11 +36,18 @@ public abstract class ClientPayloadContextMixin {
             argsOnly = true
     )
     private Runnable tandem$wrapSecondaryRunnable(Runnable task) {
+        if (!(this.listener instanceof ClientCommonPacketListenerImpl common)) {
+            return task;
+        }
+        var connection = common.getConnection();
         PlayerSlot slot = tandem$resolveSecondarySlot();
         if (slot == null) {
             return task;
         }
         return () -> {
+            if (SessionConnector.get().findSlotForConnection(connection).filter(s -> s == slot).isEmpty()) {
+                return;
+            }
             try (ContextManager.Scope ignored = ContextManager.push(slot, false)) {
                 task.run();
             }
@@ -53,11 +60,18 @@ public abstract class ClientPayloadContextMixin {
             argsOnly = true
     )
     private <T> Supplier<T> tandem$wrapSecondarySupplier(Supplier<T> task) {
+        if (!(this.listener instanceof ClientCommonPacketListenerImpl common)) {
+            return task;
+        }
+        var connection = common.getConnection();
         PlayerSlot slot = tandem$resolveSecondarySlot();
         if (slot == null) {
             return task;
         }
         return () -> {
+            if (SessionConnector.get().findSlotForConnection(connection).filter(s -> s == slot).isEmpty()) {
+                return null;
+            }
             try (ContextManager.Scope ignored = ContextManager.push(slot, false)) {
                 return task.get();
             }

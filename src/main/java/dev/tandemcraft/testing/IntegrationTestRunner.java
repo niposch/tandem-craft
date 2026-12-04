@@ -170,6 +170,7 @@ public final class IntegrationTestRunner {
     private int dhFarP2SectionFlickers;
     private int dhFarP1SectionCount;
     private int dhFarP2SectionCount;
+    private long test03StartFrames;
     private int layoutCycleIndex = 0;
     private static final SplitLayoutMode[] LAYOUTS_TO_TEST = {
             SplitLayoutMode.AUTO,
@@ -340,11 +341,12 @@ public final class IntegrationTestRunner {
                 try (ContextManager.Scope ignored = ContextManager.push(p2Slot, true)) {
                     mc.setScreen(new PauseScreen(true));
                 }
+                test03StartFrames = SplitRenderOrchestrator.get().splitFramesRendered();
                 transitionTo(Phase.TEST_03_VIEWPORT_AND_GUI_VERIFY);
             }
 
             case TEST_03_VIEWPORT_AND_GUI_VERIFY -> {
-                if (phaseTicks < 5) return;
+                if (phaseTicks < 5 || SplitRenderOrchestrator.get().splitFramesRendered() < test03StartFrames + 2) return;
                 PlayerSlot p1Slot = SplitSessionManager.get().primarySlot();
                 ViewportRect p1Rect = p1Slot.viewportRect();
                 ViewportRect p2Rect = p2Slot.viewportRect();
@@ -1290,7 +1292,9 @@ public final class IntegrationTestRunner {
             case TEST_12_PRECONFIG_WAIT_WORLD -> {
                 if (mc.level != null && mc.player != null && mc.screen == null
                         && p2Slot != null && p2Slot.connectionState() == ConnectionState.CONNECTED && p2Slot.isInWorld()
-                        && p3Slot != null && p3Slot.connectionState() == ConnectionState.CONNECTED && p3Slot.isInWorld()) {
+                        && p2Slot.context().screen() == null
+                        && p3Slot != null && p3Slot.connectionState() == ConnectionState.CONNECTED && p3Slot.isInWorld()
+                        && p3Slot.context().screen() == null) {
                     if (phaseTicks >= 10) {
                         mc.player.setDeltaMovement(0, mc.player.getDeltaMovement().y, 0);
                         p2Slot.context().player().setDeltaMovement(0, p2Slot.context().player().getDeltaMovement().y, 0);
@@ -1846,7 +1850,9 @@ public final class IntegrationTestRunner {
 
             double p1DiffRatio = computeBandDiffRatio(imgA, imgB, 20, halfW - 20, y0, y1);
             double p2DiffRatio = computeBandDiffRatio(imgA, imgB, halfW + 20, w - 20, y0, y1);
-            boolean ok = p1DiffRatio < 0.08 && p2DiffRatio < 0.08;
+            // Animated shaderpacks (waving foliage, drifting volumetric clouds) shift more pixels across ~600ms.
+            double maxDiff = isIrisShaderPackActive() ? 0.30 : 0.08;
+            boolean ok = p1DiffRatio < maxDiff && p2DiffRatio < maxDiff;
             return String.format("%s: p1Diff=%.4f, p2Diff=%.4f", ok ? "OK" : "FAIL", p1DiffRatio, p2DiffRatio);
         } catch (Throwable t) {
             return "FAIL: exception comparing screenshots: " + t;
@@ -1901,9 +1907,10 @@ public final class IntegrationTestRunner {
             // Verify top-left slot badge (scale=2 -> x=8..80, y=8..32) has translucent dark pill pixels (even over white clouds)
             int p1BadgeDark = countBadgePixels(img, 8, 80, 8, 32);
             int p2BadgeDark = countBadgePixels(img, halfW + 10, halfW + 82, 8, 32);
-            // Verify bottom-center HUD hotbar (y = h-42..h-4, center +/- 140px) has dark slot frame pixels
-            int p1Hotbar = countDarkPixels(img, halfW / 2 - 140, halfW / 2 + 140, h - 42, h - 4);
-            int p2Hotbar = countDarkPixels(img, halfW + halfW / 2 - 140, halfW + halfW / 2 + 140, h - 42, h - 4);
+            // Verify bottom-center HUD hotbar (y = h-42..h-4, center +/- 140px) has visible UI pixels
+            // (matches vanilla dark frames as well as custom resource-pack themed hotbars)
+            int p1Hotbar = countHotbarPixels(img, halfW / 2 - 140, halfW / 2 + 140, h - 42, h - 4);
+            int p2Hotbar = countHotbarPixels(img, halfW + halfW / 2 - 140, halfW + halfW / 2 + 140, h - 42, h - 4);
             // Verify P1 and P2 viewports are distinct scenes
             int diffPixels = 0;
             for (int y = (int) (h * 0.55); y < (int) (h * 0.80); y += 8) {
@@ -1959,7 +1966,7 @@ public final class IntegrationTestRunner {
         return count;
     }
 
-    private static int countDarkPixels(com.mojang.blaze3d.platform.NativeImage img, int x0, int x1, int y0, int y1) {
+    private static int countHotbarPixels(com.mojang.blaze3d.platform.NativeImage img, int x0, int x1, int y0, int y1) {
         int count = 0;
         for (int y = Math.max(0, y0); y < Math.min(img.getHeight(), y1); y++) {
             for (int x = Math.max(0, x0); x < Math.min(img.getWidth(), x1); x++) {
@@ -1967,12 +1974,24 @@ public final class IntegrationTestRunner {
                 int r = abgr & 0xFF;
                 int g = (abgr >> 8) & 0xFF;
                 int b = (abgr >> 16) & 0xFF;
-                if (r < 120 && g < 120 && b < 130) {
+                // Count vanilla dark hotbar pixels OR themed non-terrain/non-white HUD pixels (e.g. blue/metallic pack hotbars)
+                boolean darkFrame = r < 120 && g < 120 && b < 130;
+                boolean blueOrThemedHud = b > 140 && b - g > 30 && b - r > 50;
+                if (darkFrame || blueOrThemedHud) {
                     count++;
                 }
             }
         }
         return count;
+    }
+
+    private static boolean isIrisShaderPackActive() {
+        try {
+            Class<?> iris = Class.forName("net.irisshaders.iris.Iris");
+            return (boolean) iris.getMethod("isPackInUseQuick").invoke(null);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static void deleteWorldDirIfExists(Minecraft mc, String worldName) {
