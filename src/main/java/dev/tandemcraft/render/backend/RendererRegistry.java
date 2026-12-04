@@ -3,6 +3,7 @@ package dev.tandemcraft.render.backend;
 import dev.tandemcraft.render.backend.sodium.SodiumRendererBackend;
 import dev.tandemcraft.render.extension.RenderExtension;
 import dev.tandemcraft.render.extension.distanthorizons.DistantHorizonsExtension;
+import dev.tandemcraft.render.extension.iris.IrisExtension;
 import dev.tandemcraft.session.PlayerSlot;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -31,6 +32,7 @@ public final class RendererRegistry {
         backends.add(new SodiumRendererBackend());
         selectBestBackend();
         registerExtension(new DistantHorizonsExtension());
+        registerExtension(new IrisExtension());
     }
 
     public static RendererRegistry get() {

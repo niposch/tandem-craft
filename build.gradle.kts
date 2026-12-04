@@ -73,6 +73,7 @@ modstitch {
         if (prop("deps.distantHorizons") != null) {
             configs.register("tandemcraft-compat.distanthorizons")
         }
+        configs.register("tandemcraft-compat.iris")
     }
 
     loom {

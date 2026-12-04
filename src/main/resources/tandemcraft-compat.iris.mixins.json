@@ -1,0 +1,13 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "dev.tandemcraft.mixin.compat.iris",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "dev.tandemcraft.render.extension.iris.IrisMixinPlugin",
+  "client": [
+    "IrisPipelineManagerMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}
