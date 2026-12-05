@@ -143,6 +143,9 @@ public final class PlayerContext {
             try {
                 levelRenderer.setLevel(null);
             } catch (Throwable ignored) {}
+            try {
+                levelRenderer.close();
+            } catch (Throwable ignored) {}
             levelRenderer = null;
         }
         if (gameRenderer != null) {

@@ -19,14 +19,18 @@ import dev.tandemcraft.session.ViewportRect;
 import dev.tandemcraft.ui.SplitScreenHubScreen;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.DeathScreen;
 import net.minecraft.client.renderer.PostChain;
 import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.LevelSettings;
@@ -98,6 +102,10 @@ public final class IntegrationTestRunner {
         TEST_08_P1_MOVEMENT_VERIFY,
         TEST_08C_P2_JUMP_ATTACK_START,
         TEST_08C_P2_JUMP_ATTACK_VERIFY,
+        TEST_08D_GLOWING_AND_DEATH_START,
+        TEST_08D_GLOWING_AND_DEATH_WAIT_RESPAWN,
+        TEST_08E_FTB_QUESTS_OPEN,
+        TEST_08E_FTB_QUESTS_VERIFY_AND_CLOSE,
         TEST_09_THREE_PLAYER_JOIN_WAIT,
         TEST_09_LAYOUT_CYCLE,
         TEST_09B_HUB_SCREEN_VERIFY,
@@ -144,6 +152,15 @@ public final class IntegrationTestRunner {
     private boolean p2ObservedJump;
     private boolean p2ObservedSwing;
     private boolean p1ObservedSwingDuringP2Attack;
+    private boolean deathBothScreensObserved;
+    private boolean deathP1EntityTargetReady;
+    private boolean deathP2EntityTargetReady;
+    private int deathErrorsBefore;
+    private int deathLeaksBefore;
+    private boolean ftbQuestsOpened;
+    private boolean ftbQuestsVmouseEnabled;
+    private double ftbQuestsCursorStartX;
+    private double ftbQuestsCursorMovedX;
     private float p1StartYaw, p2StartYaw, p3StartYaw;
     private boolean p3TestP1PausedAfterP2Back;
     private boolean p3TestP3PausedAfterP2Back;
@@ -863,16 +880,149 @@ public final class IntegrationTestRunner {
                                 p2ObservedJump, p2ObservedSwing, p1ObservedSwingDuringP2Attack, p1OnGround)
                 );
 
-                // Kick off Test 09: 3-player hot-join + layout cycling
-                InputDevice.ControlifyController virtP3 = ControlifyBridge.registerVirtualController(VIRT_P3_UID, "Virtual Gamepad P3");
-                Optional<PlayerSlot> added3 = SplitSessionManager.get().addSecondaryPlayer("Player3", virtP3);
-                if (added3.isEmpty()) {
-                    recordResult("09_three_player_hot_join_and_layout_cycling", false, "Failed to add P3 slot");
-                    transitionTo(Phase.TEST_11_HOT_LEAVE_START);
-                    return;
+                transitionTo(Phase.TEST_08D_GLOWING_AND_DEATH_START);
+            }
+
+            // --- TEST 08d: Glowing entity outline targets & simultaneous P1+P2 death / DeathScreen / respawn ---
+            case TEST_08D_GLOWING_AND_DEATH_START -> {
+                if (phaseTicks == 1) {
+                    deathBothScreensObserved = false;
+                    deathP1EntityTargetReady = false;
+                    deathP2EntityTargetReady = false;
+                    deathErrorsBefore = SplitRenderOrchestrator.get().renderErrorCount();
+                    deathLeaksBefore = SplitRenderOrchestrator.get().matrixStackLeaksRecovered();
+
+                    IntegratedServer server = mc.getSingleplayerServer();
+                    if (server != null) {
+                        server.execute(() -> {
+                            List<ServerPlayer> players = server.getPlayerList().getPlayers();
+                            if (players.size() >= 2) {
+                                ServerPlayer sp1 = players.get(0);
+                                ServerPlayer sp2 = players.get(1);
+                                // Place P1 and P2 facing each other 3 blocks apart and apply GLOWING to both
+                                // so both LevelRenderers exercise OutlineBufferSource + entityTarget()!
+                                double baseY = sp1.getY();
+                                sp1.teleportTo(sp1.serverLevel(), 0.5, baseY, 0.5, 0.0f, 0.0f);
+                                sp2.teleportTo(sp2.serverLevel(), 0.5, baseY, 3.5, 180.0f, 0.0f);
+                                sp1.addEffect(new MobEffectInstance(MobEffects.GLOWING, 200, 0, false, false));
+                                sp2.addEffect(new MobEffectInstance(MobEffects.GLOWING, 200, 0, false, false));
+                            }
+                        });
+                    }
+                } else if (phaseTicks == 8) {
+                    deathP1EntityTargetReady = mc.levelRenderer != null && mc.levelRenderer.entityTarget() != null;
+                    deathP2EntityTargetReady = p2Slot.context().levelRenderer() != null
+                            && p2Slot.context().levelRenderer().entityTarget() != null;
+                    // Kill both players on the exact same server tick!
+                    IntegratedServer server = mc.getSingleplayerServer();
+                    if (server != null) {
+                        server.execute(() -> {
+                            for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
+                                sp.kill();
+                            }
+                        });
+                    }
+                } else if (phaseTicks >= 12 && phaseTicks < 34) {
+                    if (mc.screen instanceof DeathScreen && p2Slot.context().screen() instanceof DeathScreen) {
+                        deathBothScreensObserved = true;
+                    }
+                } else if (phaseTicks >= 34) {
+                    if (mc.screen instanceof DeathScreen && p2Slot.context().screen() instanceof DeathScreen) {
+                        deathBothScreensObserved = true;
+                    }
+                    // Respawn both players simultaneously
+                    if (mc.player != null) {
+                        mc.player.respawn();
+                    }
+                    try (ContextManager.Scope ignored = ContextManager.push(p2Slot, true)) {
+                        if (mc.player != null) {
+                            mc.player.respawn();
+                        }
+                    }
+                    transitionTo(Phase.TEST_08D_GLOWING_AND_DEATH_WAIT_RESPAWN);
                 }
-                p3Slot = added3.get();
-                transitionTo(Phase.TEST_09_THREE_PLAYER_JOIN_WAIT);
+            }
+            case TEST_08D_GLOWING_AND_DEATH_WAIT_RESPAWN -> {
+                boolean p1Alive = mc.player != null && !mc.player.isDeadOrDying() && mc.screen == null;
+                boolean p2Alive = p2Slot.context().player() != null
+                        && !p2Slot.context().player().isDeadOrDying()
+                        && p2Slot.context().screen() == null;
+                if ((p1Alive && p2Alive && phaseTicks >= 8) || phaseTicks >= 60) {
+                    int newRenderErrors = SplitRenderOrchestrator.get().renderErrorCount() - deathErrorsBefore;
+                    int newMatrixLeaks = SplitRenderOrchestrator.get().matrixStackLeaksRecovered() - deathLeaksBefore;
+                    IntegratedServer server = mc.getSingleplayerServer();
+                    if (server != null) {
+                        server.execute(() -> {
+                            for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
+                                sp.removeEffect(MobEffects.GLOWING);
+                            }
+                        });
+                    }
+                    boolean ok = deathP1EntityTargetReady
+                            && deathP2EntityTargetReady
+                            && deathBothScreensObserved
+                            && p1Alive
+                            && p2Alive
+                            && newRenderErrors == 0
+                            && newMatrixLeaks == 0;
+                    recordResult(
+                            "08d_glowing_outline_and_simultaneous_death",
+                            ok,
+                            String.format("entityTarget=(p1=%s,p2=%s), bothDeathScreens=%s, respawned=(p1=%s,p2=%s), renderErrors=%d, matrixLeaks=%d",
+                                    deathP1EntityTargetReady, deathP2EntityTargetReady, deathBothScreensObserved,
+                                    p1Alive, p2Alive, newRenderErrors, newMatrixLeaks)
+                    );
+                    transitionTo(Phase.TEST_08E_FTB_QUESTS_OPEN);
+                }
+            }
+
+            // --- TEST 08e (optional): FTB Quests controller Virtual Mouse navigation & B-back close ---
+            case TEST_08E_FTB_QUESTS_OPEN -> {
+                if (phaseTicks == 1) {
+                    if (!isFtbQuestsLoaded()) {
+                        startThreePlayerJoinTest();
+                        return;
+                    }
+                    ftbQuestsOpened = false;
+                    ftbQuestsVmouseEnabled = false;
+                    ftbQuestsCursorStartX = -1.0;
+                    ftbQuestsCursorMovedX = -1.0;
+                    try (ContextManager.Scope ignored = ContextManager.push(p2Slot, true)) {
+                        ftbQuestsOpened = tryOpenFtbQuestScreen();
+                        if (ftbQuestsOpened && mc.screen != null) {
+                            ftbQuestsCursorStartX = ((MouseHandlerAccessor) mc.mouseHandler).tandem$getXpos();
+                            ftbQuestsVmouseEnabled = isControlifyVmouseEnabled();
+                        }
+                    }
+                } else if (phaseTicks == 3) {
+                    pushVirtFrame(VIRT_P2_UID, Set.of(), Map.of("left_stick_right", 1.0f));
+                } else if (phaseTicks >= 7) {
+                    pushVirtFrame(VIRT_P2_UID, Set.of(), Map.of());
+                    try (ContextManager.Scope ignored = ContextManager.push(p2Slot, true)) {
+                        ftbQuestsCursorMovedX = ((MouseHandlerAccessor) mc.mouseHandler).tandem$getXpos();
+                        ftbQuestsVmouseEnabled = ftbQuestsVmouseEnabled || isControlifyVmouseEnabled();
+                    }
+                    // Press B (east) to close via FtbLibraryScreenProcessor.onVirtualMouseBack
+                    pushVirt(VIRT_P2_UID, Set.of("east"), Map.of());
+                    transitionTo(Phase.TEST_08E_FTB_QUESTS_VERIFY_AND_CLOSE);
+                }
+            }
+            case TEST_08E_FTB_QUESTS_VERIFY_AND_CLOSE -> {
+                if (phaseTicks == 2) {
+                    pushVirt(VIRT_P2_UID, Set.of(), Map.of());
+                } else if (phaseTicks >= 6) {
+                    boolean closedByBack = p2Slot.context().screen() == null;
+                    boolean cursorMoved = ftbQuestsCursorMovedX > ftbQuestsCursorStartX + 10.0;
+                    boolean ok = ftbQuestsOpened && ftbQuestsVmouseEnabled && cursorMoved && closedByBack;
+                    recordResult(
+                            "08e_ftb_quests_controller_navigation",
+                            ok,
+                            String.format("opened=%s, vmouseEnabled=%s, cursorX=(%.1f->%.1f), closedByBack=%s",
+                                    ftbQuestsOpened, ftbQuestsVmouseEnabled, ftbQuestsCursorStartX, ftbQuestsCursorMovedX, closedByBack)
+                    );
+                    clearP2Screen(mc);
+                    startThreePlayerJoinTest();
+                }
             }
 
             // --- TEST 09: 3-player hot-join & layout cycling ---
@@ -1711,6 +1861,52 @@ public final class IntegrationTestRunner {
         if (p2Slot == null) return;
         try (ContextManager.Scope ignored = ContextManager.push(p2Slot, true)) {
             mc.setScreen(null);
+        }
+    }
+
+    private void startThreePlayerJoinTest() {
+        InputDevice.ControlifyController virtP3 = ControlifyBridge.registerVirtualController(VIRT_P3_UID, "Virtual Gamepad P3");
+        Optional<PlayerSlot> added3 = SplitSessionManager.get().addSecondaryPlayer("Player3", virtP3);
+        if (added3.isEmpty()) {
+            recordResult("09_three_player_hot_join_and_layout_cycling", false, "Failed to add P3 slot");
+            transitionTo(Phase.TEST_11_HOT_LEAVE_START);
+            return;
+        }
+        p3Slot = added3.get();
+        transitionTo(Phase.TEST_09_THREE_PLAYER_JOIN_WAIT);
+    }
+
+    private static boolean isFtbQuestsLoaded() {
+        try {
+            Class.forName("dev.ftb.mods.ftbquests.client.FTBQuestsClient");
+            Class.forName("dev.ftb.mods.ftblibrary.ui.ScreenWrapper");
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean tryOpenFtbQuestScreen() {
+        try {
+            Class<?> cls = Class.forName("dev.ftb.mods.ftbquests.client.FTBQuestsClient");
+            cls.getMethod("openGui").invoke(null);
+            Minecraft mc = Minecraft.getInstance();
+            return mc.screen != null
+                    && "dev.ftb.mods.ftblibrary.ui.ScreenWrapper".equals(mc.screen.getClass().getName());
+        } catch (Throwable t) {
+            LOGGER.warn("Failed to open FTB Quests screen during integration test", t);
+            return false;
+        }
+    }
+
+    private static boolean isControlifyVmouseEnabled() {
+        try {
+            Class<?> c = Class.forName("dev.isxander.controlify.Controlify");
+            Object inst = c.getMethod("instance").invoke(null);
+            Object vmouse = inst.getClass().getMethod("virtualMouseHandler").invoke(inst);
+            return (boolean) vmouse.getClass().getMethod("isVirtualMouseEnabled").invoke(vmouse);
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 

@@ -9,7 +9,9 @@ import dev.tandemcraft.TandemConfig;
 import dev.tandemcraft.context.ContextManager;
 import dev.tandemcraft.input.ControlifyBridge;
 import dev.tandemcraft.input.InputRouter;
+import dev.tandemcraft.mixin.accessor.LevelRendererAccessor;
 import dev.tandemcraft.mixin.accessor.MinecraftAccessor;
+import dev.tandemcraft.mixin.accessor.PostChainAccessor;
 import dev.tandemcraft.ui.DropInOverlay;
 import dev.tandemcraft.render.backend.RendererRegistry;
 import dev.tandemcraft.render.output.RenderOutput;
@@ -22,6 +24,8 @@ import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.PostChain;
 import net.minecraft.network.chat.Component;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
@@ -30,6 +34,7 @@ import org.lwjgl.opengl.GL11;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -45,6 +50,7 @@ import java.util.List;
 public final class SplitRenderOrchestrator {
     private static final Logger LOGGER = LoggerFactory.getLogger("TandemCraft/RenderOrch");
     private static final SplitRenderOrchestrator INSTANCE = new SplitRenderOrchestrator();
+    private static final @Nullable Field MATRIX_STACK_CURR_FIELD = findMatrixStackCurrField();
 
     private RenderOutput renderOutput = new SingleWindowSplitOutput();
     private boolean renderingSplitFrame = false;
@@ -56,11 +62,99 @@ public final class SplitRenderOrchestrator {
     private int lastPostRenderViewportWidth = -1;
     private int lastPostRenderViewportHeight = -1;
     private int renderErrorCount = 0;
+    private int matrixStackLeaksRecovered = 0;
     private long splitFramesRendered = 0;
     private volatile @Nullable Path pendingFrameCapturePath = null;
     private volatile boolean pendingSlotCaptures = false;
 
     private SplitRenderOrchestrator() {}
+
+    private static @Nullable Field findMatrixStackCurrField() {
+        try {
+            Field f = Matrix4fStack.class.getDeclaredField("curr");
+            f.setAccessible(true);
+            return f;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static int getMatrixStackDepth(Matrix4fStack stack) {
+        if (MATRIX_STACK_CURR_FIELD == null) return -1;
+        try {
+            return MATRIX_STACK_CURR_FIELD.getInt(stack);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    private static int restoreMatrixStack(Matrix4fStack stack, int savedDepth, Matrix4f savedTop, boolean forceClearFallback) {
+        int leaked = 0;
+        int currentDepth = getMatrixStackDepth(stack);
+        if (currentDepth >= 0 && savedDepth >= 0) {
+            if (currentDepth > savedDepth) {
+                leaked = currentDepth - savedDepth;
+                while (getMatrixStackDepth(stack) > savedDepth) {
+                    stack.popMatrix();
+                }
+                stack.set(savedTop);
+                RenderSystem.applyModelViewMatrix();
+            } else if (forceClearFallback) {
+                stack.set(savedTop);
+                RenderSystem.applyModelViewMatrix();
+            }
+        } else if (forceClearFallback) {
+            stack.clear();
+            stack.set(savedTop);
+            RenderSystem.applyModelViewMatrix();
+            leaked = 1;
+        }
+        return leaked;
+    }
+
+    /**
+     * Ensures {@link LevelRenderer}'s entity-outline and (when Fabulous graphics is enabled)
+     * transparency {@link PostChain}s are initialized, bound to {@code activeTarget}, and sized to match.
+     * Prevents secondary viewports from throwing {@link NullPointerException} on
+     * {@code LevelRenderer.entityTarget()} whenever glowing entities or outline batches are rendered.
+     */
+    private static void ensureLevelRendererPostChains(Minecraft minecraft, @Nullable RenderTarget activeTarget) {
+        LevelRenderer lr = minecraft.levelRenderer;
+        if (lr == null || activeTarget == null) {
+            return;
+        }
+        LevelRendererAccessor lra = (LevelRendererAccessor) lr;
+
+        PostChain outlineChain = lra.tandem$getEntityEffect();
+        RenderTarget entityTarget = lr.entityTarget();
+        if (outlineChain == null
+                || entityTarget == null
+                || ((PostChainAccessor) outlineChain).tandem$getScreenTarget() != activeTarget) {
+            lr.initOutline();
+            outlineChain = lra.tandem$getEntityEffect();
+        }
+        if (outlineChain != null) {
+            PostChainAccessor oa = (PostChainAccessor) outlineChain;
+            if (oa.tandem$getScreenWidth() != activeTarget.width || oa.tandem$getScreenHeight() != activeTarget.height) {
+                outlineChain.resize(activeTarget.width, activeTarget.height);
+            }
+        }
+
+        if (Minecraft.useShaderTransparency()) {
+            PostChain transChain = lra.tandem$getTransparencyChain();
+            if (transChain == null
+                    || ((PostChainAccessor) transChain).tandem$getScreenTarget() != activeTarget) {
+                lra.tandem$invokeInitTransparency();
+                transChain = lra.tandem$getTransparencyChain();
+            }
+            if (transChain != null) {
+                PostChainAccessor ta = (PostChainAccessor) transChain;
+                if (ta.tandem$getScreenWidth() != activeTarget.width || ta.tandem$getScreenHeight() != activeTarget.height) {
+                    transChain.resize(activeTarget.width, activeTarget.height);
+                }
+            }
+        }
+    }
 
     public void requestFrameCapture(Path outputPngPath, boolean alsoCaptureSlots) {
         this.pendingSlotCaptures = alsoCaptureSlots;
@@ -76,6 +170,7 @@ public final class SplitRenderOrchestrator {
     }
 
     public int renderErrorCount() { return renderErrorCount; }
+    public int matrixStackLeaksRecovered() { return matrixStackLeaksRecovered; }
     public long splitFramesRendered() { return splitFramesRendered; }
     public int lastPostRenderViewportWidth() { return lastPostRenderViewportWidth; }
     public int lastPostRenderViewportHeight() { return lastPostRenderViewportHeight; }
@@ -84,6 +179,7 @@ public final class SplitRenderOrchestrator {
 
     public void resetDiagnostics() {
         renderErrorCount = 0;
+        matrixStackLeaksRecovered = 0;
         splitFramesRendered = 0;
     }
 
@@ -120,6 +216,7 @@ public final class SplitRenderOrchestrator {
         if (lastPrimaryGameRendererWidth != -1
                 && (lastPrimaryGameRendererWidth != fullW || lastPrimaryGameRendererHeight != fullH)) {
             minecraft.gameRenderer.resize(fullW, fullH);
+            ensureLevelRendererPostChains(minecraft, minecraft.getMainRenderTarget());
             RenderSystem.viewport(0, 0, fullW, fullH);
             lastPrimaryGameRendererWidth = -1;
             lastPrimaryGameRendererHeight = -1;
@@ -172,6 +269,9 @@ public final class SplitRenderOrchestrator {
                 if (slotTarget == null) continue;
 
                 activeRenderingSlot = slot;
+                Matrix4fStack mvStack = RenderSystem.getModelViewStack();
+                int savedMvDepth = getMatrixStackDepth(mvStack);
+                Matrix4f savedMvTop = new Matrix4f(mvStack);
                 try (ContextManager.Scope ignored = ContextManager.push(slot, true)) {
                     mcAccessor.tandem$setMainRenderTarget(slotTarget);
 
@@ -184,6 +284,10 @@ public final class SplitRenderOrchestrator {
                     } else if (resized) {
                         minecraft.gameRenderer.resize(rect.width(), rect.height());
                     }
+
+                    // Ensure per-player LevelRenderer entity-outline & transparency PostChains are
+                    // initialized and bound to this slot's offscreen RenderTarget at slot dimensions.
+                    ensureLevelRendererPostChains(minecraft, slotTarget);
 
                     // Keep any open Screen sized to this slot's split GUI dimensions so inventories
                     // and pause menus center cleanly inside their own pane.
@@ -224,8 +328,21 @@ public final class SplitRenderOrchestrator {
                     }
                 } catch (Throwable t) {
                     renderErrorCount++;
+                    int leaked = restoreMatrixStack(mvStack, savedMvDepth, savedMvTop, true);
+                    if (leaked > 0) {
+                        matrixStackLeaksRecovered += leaked;
+                    }
+                    RenderSystem.disableScissor();
+                    RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
+                    BufferUploader.reset();
                     LOGGER.error("Error rendering viewport for player slot {}", slot.playerNumber(), t);
                 } finally {
+                    int leakedAfter = restoreMatrixStack(mvStack, savedMvDepth, savedMvTop, false);
+                    if (leakedAfter > 0) {
+                        matrixStackLeaksRecovered += leakedAfter;
+                        LOGGER.warn("Recovered {} leaked RenderSystem ModelViewStack push(es) after slot {} render",
+                                leakedAfter, slot.playerNumber());
+                    }
                     mcAccessor.tandem$setMainRenderTarget(mainTarget);
                     activeRenderingSlot = null;
                 }
